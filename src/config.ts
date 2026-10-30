@@ -1,0 +1,64 @@
+// Every setting the server reads from the environment, in one place.
+import { readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+
+const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+
+export const VERSION = pkg.version;
+
+/** Where each running server writes `<pid>.json` ({port, token}); the plugin reads this folder to find servers. */
+export const BRIDGE_DIR = process.env.PRE_MOTION_BRIDGE_DIR || join(homedir(), ".pre-motion", "bridges");
+
+/** Folders path arguments may point into (default: home, the temp folder and /Applications for presets). */
+export const ALLOWED_DIRS = (process.env.PRE_MOTION_ALLOWED_DIRS || [homedir(), tmpdir(), "/Applications"].join(delimiter))
+  .split(delimiter)
+  .filter(Boolean)
+  .map((d) => resolve(d));
+
+/** How long one command may run in Premiere before the server gives up on it. */
+export const TIMEOUT_MS = Number(process.env.PRE_MOTION_TIMEOUT_MS) || 60_000;
+
+/** Exports render in the foreground: they get longer. */
+export const EXPORT_TIMEOUT_MS = Number(process.env.PRE_MOTION_EXPORT_TIMEOUT_MS) || 30 * 60_000;
+
+/** How long a call waits for the plugin to (re)connect before failing with BRIDGE_DOWN. */
+export const CONNECT_WAIT_MS = Number(process.env.PRE_MOTION_CONNECT_WAIT_MS) || 4_000;
+
+/** run_script is off unless this is set: it runs any code inside Premiere. */
+export const ALLOW_SCRIPT = process.env.PRE_MOTION_ALLOW_SCRIPT === "1";
+
+/** Text results longer than this are replaced by an error (they would flood the model's context). */
+export const CHARACTER_LIMIT = 25_000;
+
+/** The plugin build this server ships with (plugin/js/build.json); a different one in Premiere means a missed reload. */
+export const PLUGIN_BUILD: string | undefined = (() => {
+  try {
+    return (JSON.parse(readFileSync(new URL("../plugin/js/build.json", import.meta.url), "utf8")) as { build?: string }).build;
+  } catch {
+    return undefined;
+  }
+})();
+
+/** Adobe's Premiere UXP reference (AdobeDocs/uxp-premiere-pro): page list, raw pages, local cache. */
+export const DOCS = {
+  treeUrl: process.env.PRE_MOTION_DOCS_TREE_URL || "https://api.github.com/repos/AdobeDocs/uxp-premiere-pro/git/trees/main?recursive=1",
+  rawBase: process.env.PRE_MOTION_DOCS_RAW_URL || "https://raw.githubusercontent.com/AdobeDocs/uxp-premiere-pro/main",
+  dir: process.env.PRE_MOTION_DOCS_DIR || join(homedir(), ".pre-motion", "docs"),
+};
+
+/** Folders searched for export (.epr) and sequence (.sqpreset) presets. */
+export const PRESET_DIRS = (
+  process.env.PRE_MOTION_PRESET_DIRS ||
+  [
+    "/Applications/Adobe Media Encoder 2026/Adobe Media Encoder 2026.app/Contents/MediaIO/systempresets",
+    "/Applications/Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app/Contents/Settings/SequencePresets",
+    "/Applications/Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app/Contents/Essential Graphics",
+    join(homedir(), "Documents", "Adobe"),
+  ].join(delimiter)
+)
+  .split(delimiter)
+  .filter(Boolean);
+
+/** Folder for frames the server asks Premiere to write (preview_frame). */
+export const TEMP_DIR = join(tmpdir(), "pre-motion");

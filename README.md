@@ -1,0 +1,123 @@
+# pre-motion
+
+An MCP server that lets an MCP client (Claude Code, Claude Desktop) edit in a live Adobe Premiere Pro: import
+media, build sequences, cut, trim and arrange clips, add transitions, effects, keyframes, titles and markers,
+look at frames, and export. Sibling of [ae-motion](../ae-motion) (After Effects) and
+[photoshop-mcp](../photoshop-mcp).
+
+```
+MCP client --stdio--> server (src/, Node) <--WebSocket 127.0.0.1 + token-- UXP plugin in Premiere (plugin/)
+```
+
+Premiere's scripting API is UXP ([Adobe's reference](https://developer.adobe.com/premiere-pro/uxp/)); the plugin is
+typed with Adobe's own declarations (`@adobe/premierepro`). A UXP plugin can only make outgoing connections, so
+the server listens and the plugin connects to it. Each server writes `~/.pre-motion/bridges/<pid>.json` (port +
+token, mode 0600); the plugin checks that folder every 2 s and connects to every server it finds, so several
+Claude sessions can share one Premiere. Commands run one at a time. Every change is made inside
+`project.lockedAccess` and committed with `executeTransaction`: one tool call is one undo step in Premiere.
+
+Status: **0.2.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
+Premiere (`npm test`). The 0.1 tools were run and fixed against real Premiere 26.5.2 (quirks in `CLAUDE.md`); the
+0.2 additions (media, transcripts, metadata, interchange, settings, events) are tested against the fake only so far.
+
+## Setup
+
+Needs Node 22.18+ and Premiere Pro 26.2+ (26.5 recommended: work area; written against 26.5.2).
+
+```bash
+npm install
+npm run build
+```
+
+Load the plugin (once):
+
+1. Premiere: **Settings > Plugins > Enable developer mode**, then restart Premiere.
+2. Open **Adobe UXP Developer Tools**: **Add Plugin** > choose `plugin/manifest.json` > **Load**.
+   Accept the prompt for full file access (needed to read the bridge folder).
+3. In Premiere: **Window > UXP Plugins > Pre Motion**. The panel shows "Connected to 1 MCP server" once a server runs.
+
+Or package it: `npm run package`, then double-click `dist/pre-motion-<version>.ccx`.
+
+Register the server with Claude Code:
+
+```bash
+claude mcp add pre-motion -- node /absolute/path/to/pre-motion/dist/index.js
+```
+
+After changing `plugin-src/`, run `npm run build` and press **Reload** in UXP Developer Tools (the server warns in
+every result when Premiere runs an older build).
+
+## Tools
+
+Ids: sequences and project items have string ids from `get_project`. Clips are `V1.2` = track V1, 2nd clip from
+the left. The API gives clips no ids of their own, so these are positions: every edit returns the changed tracks
+with the new ids. Times are seconds on the timeline (snapped to frames).
+
+| Group | Tool | What it does |
+|---|---|---|
+| Project | `get_project` | Project, its sequences, and the bin tree (id, kind, media path, duration). |
+| | `import_media` | Import files into a bin; returns the new items. |
+| | `create_bin` / `edit_item` | Make bins; rename, move, label or delete items (sequences too). |
+| | `open_project` / `save_project` | Open a .prproj; save, or save as. |
+| | `find_presets` | Export (.epr), sequence (.sqpreset) and .mogrt files installed with Premiere / Media Encoder. |
+| Sequences | `get_sequence` | Settings, tracks with clips (start, end, source in/out, item), transitions, markers. |
+| | `create_sequence` | From clips, a preset, or empty; width / height / fps (1080x1920 for vertical). |
+| | `set_sequence` | Activate, rename, size / fps, in / out, work area, playhead. |
+| | `set_track` | Rename, mute. |
+| | `add_marker` / `edit_marker` | Markers on a sequence or source clip: comment, chapter, colour, duration; move, delete. |
+| Timeline | `place_clip` | Overwrite or insert an item at a time on V / A tracks, optionally only a source range. |
+| | `set_clip` | Move (start or shift), trim (end, source in / out), rename, enable / disable; several clips as one undo. |
+| | `duplicate_clip` / `delete_clips` | Copy a clip with its effects; delete clips, optionally rippling. |
+| | `split_clip` | Razor at a time on some or all tracks (needs a Premiere whose API has razor; else says how to split by hand). |
+| | `transition` | Video transitions at clip starts / ends (default Cross Dissolve), or remove them. |
+| | `insert_mogrt` | Put a motion graphics template (title, lower third) on the timeline. |
+| Effects | `list_effects` | Installed video effects, audio effects, transitions. |
+| | `get_clip` | A clip's effects with every parameter's value and keyframe times. |
+| | `apply_effect` / `remove_effect` | Add effects (video by name or match name, audio by name); remove them. |
+| | `set_param` | A value or keyframes (linear / bezier / hold) on any parameter: Motion, Opacity, Volume, effects, MOGRT text. |
+| Media | `get_item` | One item in full: interpretation (fps, pixel aspect, alpha, fields), proxy, LUTs, multicam, transcript, XMP. |
+| | `edit_media` | Subclip, relink, proxy, offline, refresh, interpret fps / pixel aspect / alpha / fields, scale to frame, input LUT, in / out. |
+| | `transcribe` | Premiere's Speech to Text: transcribe an item, get its words with source and timeline times, import a transcript. |
+| | `metadata` | XMP and project metadata get / set, metadata fields, purge the media cache, content credentials (C2PA). |
+| Whole | `new_project` / `close_project` | Create a project; close one (only with save or discard). |
+| | `import_from` | Sequences from another .prproj, compositions from an After Effects .aep. |
+| | `duplicate_sequence` / `subsequence` | Copy a sequence; make one from a time range. |
+| | `selection` | Read / set / clear the timeline selection; read the Project panel selection. |
+| | `detect_scenes` | Scene Edit Detection: cut at shot changes, or markers, or subclips. |
+| | `edit_keyframes` | List keyframes with values and interpolation; delete some, a range or all; change interpolation. |
+| | `encode` | Queue a file or item in Media Encoder. |
+| | `export_timeline` | AAF (with options), Final Cut Pro XML, OpenTimelineIO. |
+| | `source_monitor` | Open an item or file, move, play, close. |
+| | `properties` | Named values stored in the project or a sequence. |
+| | `app_settings` | Preferences, scratch disks, ingest, graphics white level, AE / AME installed. |
+| | `watch_events` | Listen for project, selection, sequence, render, import / export events for some seconds. |
+| Output | `preview_frame` | PNG frames at up to 9 times, to check the edit. |
+| | `export_sequence` | Render with an .epr preset now (waits for the file) or queue it in Media Encoder. |
+| Other | `batch` | Several calls in one request; `"$2.placed.0"` uses step 2's result. |
+| | `run_script` | JavaScript in the plugin with `ppro` and `project` (off unless `PRE_MOTION_ALLOW_SCRIPT=1`). |
+| | `uxp_docs` | Search and read Adobe's Premiere UXP reference (cached; the only tool that uses the network). |
+
+Errors are `{error:{code,message,hint}}` with `code` one of `NOT_FOUND`, `BAD_ARGS`, `PR_ERROR`, `BUSY`,
+`BRIDGE_DOWN`, `TIMEOUT`, `FORBIDDEN`, `UNSUPPORTED`.
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `PRE_MOTION_ALLOWED_DIRS` | home, temp folder, `/Applications` | Folders path arguments may point into (`:`-separated). |
+| `PRE_MOTION_ALLOW_SCRIPT` | off | `1` enables `run_script`. |
+| `PRE_MOTION_TIMEOUT_MS` | 60000 | One command's time limit. |
+| `PRE_MOTION_EXPORT_TIMEOUT_MS` | 1800000 | An export's time limit. |
+| `PRE_MOTION_PRESET_DIRS` | Premiere 2026 and Media Encoder 2026 preset folders, `~/Documents/Adobe` | Where `find_presets` looks. |
+| `PRE_MOTION_BRIDGE_DIR` | `~/.pre-motion/bridges` | Must match the plugin's (it reads the default). |
+
+## Development
+
+```bash
+npm run build      # src/ -> dist/ (server), plugin-src/ -> plugin/js/main.js (plugin)
+npm test           # build + unit, plugin (vm + fake Premiere) and end-to-end (stdio + WebSocket) tests
+npm run typecheck
+node scripts/call.ts steps.json   # run tool calls through the built server against real Premiere
+```
+
+Adobe's documentation and the `@adobe/premierepro` declarations are Apache-2.0. This project is MIT.

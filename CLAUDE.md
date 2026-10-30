@@ -1,0 +1,108 @@
+# CLAUDE.md
+
+MCP server driving a live Premiere Pro through a UXP plugin. Architecture, setup and tools: `README.md`.
+
+## Commands
+
+```bash
+npm run build     # src/ -> dist/ (server), plugin-src/ -> plugin/js/main.js (plugin)
+npm test          # build + node --test test/*.test.ts
+npm run typecheck
+```
+
+## Layout
+
+- `src/index.ts` entry · `src/server.ts` `createServer(bridge)` + `SERVER_INSTRUCTIONS` · `src/config.ts` env vars ·
+  `src/errors.ts` `ToolError` · `src/bridge.ts` `WsBridge` (listens, writes the bridge file, pending map, timeouts
+  send `cancel`, warns when the plugin build differs from `plugin/js/build.json`) · `src/sandbox.ts` path checks ·
+  `src/slim.ts` (slimmed tools/list, SDK validation errors -> BAD_ARGS) · `src/docs.ts` (UXP docs cache/search).
+- `src/tools/registry.ts` `ToolRegistry.bridged` / `.tool`; bridged tools are also kept in `steps` for `batch`.
+  Tools by group: `project`, `sequence`, `timeline`, `effects`, `output`, `meta` (batch, run_script, uxp_docs);
+  shared schemas in `schemas.ts`. MCP SDK **v2** (`@modelcontextprotocol/server`, `zod/v4`); every schema is a
+  `z.strictObject` (static test).
+- `plugin-src/*.ts` the plugin: script files with no imports, compiled to `build/plugin/` and joined in `MODULES`
+  order (`scripts/build-plugin.ts`) into `plugin/js/main.js`. `core.ts` first (lookups, `commit`, clip ids,
+  `commands` table), `bridge.ts` last. Premiere is typed by `@adobe/premierepro` (pinned to the targeted
+  Premiere) through `env.d.ts`; `test/fake-ppro.ts` fakes the calls the plugin makes.
+- Tests: `test/plugin.test.ts` (commands in a vm via `test/plugin-harness.ts`), `e2e.test.ts` (built server over
+  stdio + real plugin over WebSocket), `static.test.ts` (versions, strict schemas, every bridged tool has a plugin
+  command, refs).
+
+## Rules
+
+- Adding a tool: a schema in `src/tools/`, a command of the same name in `plugin-src/`, tests, `EXPECTED_TOOLS` in
+  `test/e2e.test.ts`, the README table and a CHANGELOG line.
+- Every change goes through `commit(p, name, () => actions)` (core.ts): actions are created inside
+  `project.lockedAccess` (required since 26.3; the fake throws otherwise) and committed as one undo step. Reads stay
+  outside. Only `delete_clips` and `insert_mogrt` call `lockedAccess` themselves (callback-scoped selection, no
+  transaction).
+- Clip ids are positions ("V1.2"), recomputed on every call; edits return `changed(seq, tracks)` so the model has
+  the new ids. Never cache track items across calls.
+- Times: the timeline in seconds, snapped with `tickAt(s, rate)`; source in/out unsnapped. Effect parameter times
+  go through `paramTime` / `timelineTime` (effects.ts).
+- Constants by name through `constant(group, name)`, never numbers.
+- Plugin errors are `fail(code, message, hint)`; path arguments are checked on the server (`assertAllowed`).
+- Results leave out defaults; destructive results say what went.
+- One version in `package.json`, `plugin/manifest.json` and `PLUGIN_VERSION` (static test).
+- When real Premiere behaves differently from `test/fake-ppro.ts`, fix the fake first, then the code; check a fix
+  with a mutation (the test must fail without it). A green `npm test` does not prove it works in Premiere.
+
+## Premiere quirks (found live, Premiere 26.5.2)
+
+- Video clips' effects are Opacity (index 0), then Motion (1); graphics add Vector Motion and Text. Audio: Volume
+  ("Internal Volume Stereo": Mute, Level), Channel Volume.
+- Audio levels are linear gain, 0.1778 = 0 dB: dB = 20 log10(v) + 15 (`isLevel`/`toDb`/`fromDb`, effects.ts).
+- Many parameters have blank names (spacers, 32 channel slots): get_clip leaves them out, keeping indexes.
+- Motion Position and Anchor Point are normalised to the frame ([0.5,0.5] = centre); Color takes 0-1.
+- A graphic's Source Text has no value through `getValueAtTime`.
+- `ProjectItem.type`: CLIP 1, BIN 2, ROOT 3 (sequences are CLIP; `isSequence` tells them apart).
+- `getTrackItems(CLIP)` returns clips in time order.
+- No razor: `SequenceEditor` has createAddItemAction, createAddItemsAction (undocumented), createRemoveItemsAction,
+  createInsertProjectItemAction, createOverwriteItemAction, createCloneTrackItemAction, insertMogrt*. split_clip
+  reports UNSUPPORTED.
+- Exporter.exportSequenceFrame works with a folder path ending in "/" (preview_frame verified).
+
+- An object a transaction changed (marker, item, parameter, clip) is invalid afterwards ("The script object is no
+  longer valid"), and right after a transaction even fresh reads can fail briefly: look objects up again after each
+  commit, and read through `settled()` (core.ts), which retries.
+- Only ONE transition change per transaction is applied (the rest silently dropped): `transition` commits each alone.
+- Source in/out set from seconds land a fraction of a frame off, leaving sub-frame gaps (black frames, transitions
+  that fade to black) and overlaps (transitions silently refused): `set_clip` moves them by whole frames in ticks.
+- `AddTransitionOptions.transitionAlignment` defaults to 0.5 (centred); 0, 1, 2 rendered the same at a gap.
+- The third-party "Impact" transitions rendered black frames at cuts; Premiere's own Cross Dissolve is reliable.
+- A dip to black on an upper track (a graphic) blacks out the whole frame: fade the graphic's Opacity instead.
+- Premiere rejects an explicit `undefined` argument ("Illegal Parameter type"): leave optional ones out.
+- Unset sequence in/out read as -400000 s.
+- `createMoveAction` is a relative shift; `createSetEndAction` trims the tail; a clip's `createSetInPointAction`
+  trims the head (start moves, end stays). Effect keyframe times are media time (clip in + time into the clip).
+- `exportSequence` IMMEDIATELY renders and writes the file (16 s 720x1280 in a few seconds).
+- Many stock .mogrt files expose no text parameter (placeholder text can't be changed through the API).
+
+## 0.2 tools, live (26.5.2)
+
+Read-only checks passed: get_item, transcribe languages / get, metadata columns / XMP / c2pa (reads Google's
+generative-AI manifest), selection, app_settings, get_sequence settings, edit_keyframes listing, properties get,
+watch_events. Found and fixed:
+- `findItemsMatchingMediaPath` only checks the item it is called on (the docs say the project): get_project
+  media_path walks the bins itself.
+- `FootageInterpretation.ALPHACHANNEL_*` / `FIELD_TYPE_*` don't exist at runtime: interpretation uses Premiere's
+  numeric codes (alpha_usage, field_type) as read; ignore / invert alpha are booleans.
+- No LUT reads as the all-zero GUID; an item's unset in/out read as -400000 s (both hidden).
+- The video time display type doesn't match `VideoDisplayFormatType`: get_sequence shows the raw code.
+
+Write checks passed in a throwaway project: edit_media (subclip, fps, in/out, relink, offline, refresh),
+transcribe (Speech to Text in ~2 s, word timings on the timeline), duplicate_sequence, subsequence, selection
+select / clear, edit_keyframes (delete one, hold, range), export_timeline (FCP XML, OTIO, AAF), properties set /
+clear, metadata add_field, import_from sequences, encode (queued, not started), detect_scenes (cut at the real
+shot change), new_project, close_project discard. Found and fixed:
+- The Source Monitor opens and seeks after its calls return: source_monitor polls until the reads settle.
+- createSubsequence uses the sequence's in/out: subsequence puts the old in/out back afterwards.
+- A subclip's media duration is the whole file; its length is its in..out.
+- Scene Edit Detection finds nothing in one continuous shot (correct, not a bug); offline clips are skipped.
+
+Not yet run live: metadata set_xmp / set_project / purge_cache, transcribe import, app_settings changes,
+insert_mogrt from a library, encode with start, watch_events with real render events.
+
+## Still to verify in real Premiere (needs edits)
+
+- Keyframe times on clips with speed != 1. Marker edits after the invalidation fix. `duplicate_clip`.

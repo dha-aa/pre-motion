@@ -1,0 +1,50 @@
+{
+  "name": "pre-motion",
+  "version": "0.2.0",
+  "description": "MCP server that edits a live Adobe Premiere Pro timeline through a UXP plugin",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "premiere-pro",
+    "video-editing",
+    "uxp"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "pre-motion": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "plugin",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "npm run clean && npm run build:server && npm run build:plugin",
+    "build:server": "node node_modules/typescript/bin/tsc -p tsconfig.json",
+    "build:plugin": "node node_modules/typescript/bin/tsc -p tsconfig.plugin.json && node scripts/build-plugin.ts",
+    "clean": "node -e \"for (const d of ['dist','build','plugin/js']) require('node:fs').rmSync(d,{recursive:true,force:true})\"",
+    "typecheck": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.plugin.json --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.test.json",
+    "start": "node dist/index.js",
+    "test": "npm run build && node --test test/*.test.ts",
+    "package": "node scripts/package-plugin.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.3.1",
+    "ws": "^8.22.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@adobe/premierepro": "26.5.0",
+    "@modelcontextprotocol/client": "^2.3.1",
+    "@types/node": "^22.20.5",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.0.2"
+  }
+}
