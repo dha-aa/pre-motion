@@ -58,10 +58,9 @@ test("transcribe: languages, transcribe, words with timeline times, import", asy
   await run.set_clip({ clips: ["V1.2"], in: 0.5 });
   const t2 = await run.transcribe({ action: "get", item_id: a, clip: "V1.1" });
   assert.deepEqual(t2.words[0].timeline, [0.5, 0.9]);
-  const imp = await run.transcribe({ action: "import", item_id: a, json: '{"language":"en-us","segments":[]}' });
-  assert.equal(imp.imported, true);
   const raw = await run.transcribe({ action: "get", item_id: a, raw: true });
-  assert.equal(raw.json, '{"language":"en-us","segments":[]}');
+  assert.match(raw.json, /Hello/);
+  await rejects(run.transcribe({ action: "import", item_id: a, json: raw.json }), "PR_ERROR", /kept none/);
 });
 
 test("metadata: XMP and project metadata round trip, fields, cache, C2PA", async () => {
@@ -172,6 +171,13 @@ test("properties on project and sequence; app settings; events", async () => {
   assert.deepEqual((await run.properties({ clear: ["client"] })).values, { client: null });
   const settings = await run.app_settings({ preferences: { show_quickstart_dialog: false }, scratch_disks: { auto_save: "my_documents" }, ingest: true });
   assert.deepEqual([settings.preferences.show_quickstart_dialog, settings.scratch_disks.auto_save, settings.ingest, settings.after_effects, settings.graphics_white_nits], ["false", "docs", true, true, 203]);
+  // start / read: collecting doesn't block other commands.
+  const w = await run.watch_events({ action: "start", events: ["render"] });
+  await run.get_project({ depth: 0 });
+  emit("rComplete", { path: "/out/b.mp4" });
+  const got = await run.watch_events({ action: "read", watch_id: w.watch_id });
+  assert.deepEqual(got.events.map((e: any) => e.event), ["encoder.render_complete"]);
+  await rejects(run.watch_events({ action: "read", watch_id: w.watch_id }), "NOT_FOUND");
   const watching = run.watch_events({ events: ["render", "project"], seconds: 1 });
   await new Promise((r) => setTimeout(r, 100));
   emit("rProgress", { progress: 0.5, path: "/out/a.mp4" });

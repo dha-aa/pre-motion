@@ -97,16 +97,57 @@ const isLevel = (match: string, param: ComponentParam) => /^Internal (Channel )?
 const toDb = (v: unknown) => (typeof v === "number" ? (v > 0 ? round(Math.max(-96, 20 * Math.log10(v) + 15), 100) : -96) : v);
 const fromDb = (db: unknown) => (typeof db === "number" ? (db <= -96 ? 0 : Math.pow(10, (db - 15) / 20)) : db);
 
+/** Opacity's Blend Mode codes are the modes' names in alphabetical order (each checked live against its
+ * formula, 26.5), then subtract and divide; 18 is normal. */
+const BLEND_MODES = [
+  "color", "color burn", "color dodge", "darken", "darker color", "difference", "dissolve", "exclusion", "hard light", "hard mix", "hue", "lighten", "lighter color",
+  "linear burn", "linear dodge", "linear light", "luminosity", "multiply", "normal", "overlay", "pin light", "saturation", "screen", "soft light", "vivid light", "subtract", "divide",
+];
+const isBlend = (match: string, param: ComponentParam) => match === "AE.ADBE Opacity" && param.displayName === "Blend Mode";
+
+function blendCode(v: unknown): number {
+  if (typeof v !== "string") return v as number;
+  const q = lower(v).replace(/[_-]/g, " ").replace(/^add$/, "linear dodge");
+  const i = BLEND_MODES.indexOf(q);
+  if (i < 0) fail("BAD_ARGS", `No blend mode "${v}".`, "One of: " + BLEND_MODES.join(", ") + ".");
+  return i;
+}
+
 async function paramInfo(param: ComponentParam, index: number, at: TickTime, k: Timing, match: string): Promise<Record<string, unknown>> {
   const o: Record<string, unknown> = { index, name: param.displayName };
   try {
     const v = plain(await param.getValueAtTime(at));
-    o.value = isLevel(match, param) ? toDb(v) : v;
+    o.value = isLevel(match, param) ? toDb(v) : isBlend(match, param) && typeof v === "number" ? (BLEND_MODES[v] ?? v) : v;
   } catch {
     // a group heading or a parameter with no value of its own
   }
   if (param.isTimeVarying()) o.keyframes = param.getKeyframeListAsTickTimes().map((t) => timelineTime(t, k));
   return o;
+}
+
+/** Premiere's internal parameters (seen live, 26.5): stored data, unused slots, Lumetri's analysis results. */
+const INTERNAL = /^(Blob|unused|Embedded LUTs|Media Embedded .*|SemanticAutoTone Progress|Auto Tone Analytics Data|LUTAsset|LookAsset|Custom Layer|SpeedGrade Custom)$/;
+
+/** The parameters get_clip shows: named ones; without `all`, not the internal ones, not Opacity's second Blend
+ * Mode (it changes nothing, seen live), and not Lumetri's that have no value (curves, wheels and headings). */
+async function shownParams(x: { comp: Component; match: string }, at: TickTime, k: Timing, all: boolean): Promise<Array<Record<string, unknown>>> {
+  const params = [];
+  let blend = false;
+  // Unnamed parameters are Premiere's internal placeholders (spacers, extra channels): left out, indexes kept.
+  for (let i = 0; i < x.comp.getParamCount(); i++) {
+    const pr = x.comp.getParam(i);
+    const name = pr.displayName.trim();
+    if (!name) continue;
+    if (!all && INTERNAL.test(name)) continue;
+    if (isBlend(x.match, pr)) {
+      if (blend && !all) continue;
+      blend = true;
+    }
+    const info = await paramInfo(pr, i, at, k, x.match);
+    if (!all && x.match === LUMETRI && info.value === undefined && !("keyframes" in info)) continue;
+    params.push(info);
+  }
+  return params;
 }
 
 commands.get_clip = async (a) => {
@@ -118,13 +159,105 @@ commands.get_clip = async (a) => {
   const chain = await chainOf(c);
   const comps = a.effect !== undefined ? [await findComponent(c, a.effect)] : await componentsOf(chain);
   const effects = [];
-  for (const x of comps) {
-    const params = [];
-    // Unnamed parameters are Premiere's internal placeholders (spacers, extra channels): left out, indexes kept.
-    for (let i = 0; i < x.comp.getParamCount(); i++) if (x.comp.getParam(i).displayName.trim()) params.push(await paramInfo(x.comp.getParam(i), i, at, k, x.match));
-    effects.push({ index: x.index, name: x.name, match_name: x.match, params });
-  }
+  for (const x of comps) effects.push({ index: x.index, name: x.name, match_name: x.match, params: await shownParams(x, at, k, a.all === true) });
   return { clip: await clipInfo(c), effects };
+};
+
+// ---------------------------------------------------------------- grade: Lumetri Color by name
+
+const LUMETRI = "AE.ADBE Lumetri";
+
+/** Lumetri settings by name: [section heading, parameter name, default]. Lumetri repeats names (Saturation,
+ * Temperature, Contrast, Sharpen are in several sections), so each is the first with its name after its heading. */
+const GRADE: Record<string, [string, string, number]> = {
+  temperature: ["Basic Correction", "Temperature", 0],
+  tint: ["Basic Correction", "Tint", 0],
+  saturation: ["Basic Correction", "Saturation", 100],
+  exposure: ["Basic Correction", "Exposure", 0],
+  contrast: ["Basic Correction", "Contrast", 0],
+  highlights: ["Basic Correction", "Highlights", 0],
+  shadows: ["Basic Correction", "Shadows", 0],
+  whites: ["Basic Correction", "Whites", 0],
+  blacks: ["Basic Correction", "Blacks", 0],
+  faded_film: ["Creative", "Faded Film", 0],
+  sharpen: ["Creative", "Sharpen", 0],
+  vibrance: ["Creative", "Vibrance", 0],
+  creative_saturation: ["Creative", "Saturation", 100],
+  vignette: ["Vignette", "Amount", 0],
+  vignette_midpoint: ["Vignette", "Midpoint", 50],
+  vignette_roundness: ["Vignette", "Roundness", 0],
+  vignette_feather: ["Vignette", "Feather", 50],
+};
+
+function gradeParams(comp: Component): Record<string, { param: ComponentParam; index: number }> {
+  const names = Array.from({ length: comp.getParamCount() }, (_, i) => comp.getParam(i).displayName.trim());
+  const out: Record<string, { param: ComponentParam; index: number }> = {};
+  for (const [key, [section, name]] of Object.entries(GRADE)) {
+    const from = names.indexOf(section);
+    const i = from < 0 ? -1 : names.indexOf(name, from + 1);
+    if (i < 0) fail("PR_ERROR", `This Lumetri Color has no ${section} > ${name}.`, "get_clip with all shows its parameters; set_param sets one by index.");
+    out[key] = { param: comp.getParam(i), index: i };
+  }
+  return out;
+}
+
+async function lumetris(c: ClipAt): Promise<Array<{ index: number; comp: Component }>> {
+  return (await componentsOf(await chainOf(c))).filter((x) => x.match === LUMETRI);
+}
+
+/** The settings that differ from their defaults. */
+async function gradeValues(comp: Component, at: TickTime): Promise<Record<string, number>> {
+  const ps = gradeParams(comp);
+  const out: Record<string, number> = {};
+  for (const [key, { param }] of Object.entries(ps)) {
+    const v = plain(await param.getValueAtTime(at));
+    if (typeof v === "number" && Math.abs(v - GRADE[key][2]) > 1e-4) out[key] = v;
+  }
+  return out;
+}
+
+commands.grade = async (a) => {
+  const p = await activeProject();
+  const seq = await findSequence(p, a.sequence_id);
+  const clips = await findClips(seq, a.clips);
+  if (clips.some((c) => c.track.kind !== "V")) fail("BAD_ARGS", "Lumetri Color grades video clips.", "Pass V clips.");
+  const settings = (a.settings ?? {}) as Record<string, number>;
+  const which = (a.lumetri ?? 1) as number;
+  // A clip without that Lumetri Color gets one appended first (its own undo step).
+  const missing: Array<{ chain: Chain; comp: unknown }> = [];
+  for (const c of clips) {
+    const have = (await lumetris(c)).length;
+    if (have < which - 1) fail("NOT_FOUND", `Clip ${c.id} has ${have} Lumetri Color; there is no number ${which} to add after.`, `Use lumetri ${have + 1} to add one.`);
+    if (have === which - 1) missing.push({ chain: await chainOf(c), comp: await ppro.VideoFilterFactory.createComponent(LUMETRI) });
+  }
+  if (missing.length) commit(p, "add Lumetri Color", () => missing.map((m) => (m.chain as VideoComponentChain).createAppendComponentAction(m.comp as Component)));
+  const writes = Object.keys(settings).length || a.reset;
+  if (writes) {
+    // Every clip's settings in one transaction: one undo step (seen live, several parameters apply together).
+    const targets = await settled(async () => {
+      const out = [];
+      for (const id of a.clips as string[]) {
+        const comp = (await lumetris(await findClip(seq, id)))[which - 1].comp;
+        out.push(gradeParams(comp));
+      }
+      return out;
+    });
+    commit(p, "grade", () =>
+      targets.flatMap((ps) =>
+        Object.entries(ps)
+          .filter(([key]) => key in settings || a.reset)
+          .map(([key, { param }]) => param.createSetValueAction(param.createKeyframe(key in settings ? settings[key] : GRADE[key][2]), true)),
+      ),
+    );
+  }
+  const out = [];
+  for (const id of a.clips as string[]) {
+    const c = await findClip(seq, id);
+    const k = await timingOf(c);
+    const l = await settled(async () => (await lumetris(c))[which - 1]);
+    out.push({ clip: c.id, effect: l.index, grade: await settled(() => gradeValues(l.comp, paramTime(c.start, k))) });
+  }
+  return { ...(missing.length ? { added: missing.length } : {}), clips: out };
 };
 
 /** A video effect's match name from a match name, display name or words in either. */
@@ -277,6 +410,10 @@ commands.set_param = async (a) => {
     });
   let { f, param, index } = await lookup();
   const db = isLevel(f.match, param);
+  if (isBlend(f.match, param)) {
+    if (a.keyframes) fail("UNSUPPORTED", "A blend mode can't be animated.", "Pass value.");
+    a.value = blendCode(a.value);
+  }
   const make = (pr: ComponentParam, v: unknown) => pr.createKeyframe(v as Parameters<ComponentParam["createKeyframe"]>[0]);
   if (a.keyframes === undefined) {
     const v = await paramValue(param, db ? fromDb(a.value) : a.value);

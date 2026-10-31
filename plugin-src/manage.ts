@@ -279,33 +279,71 @@ function eventFields(e: unknown): Record<string, unknown> {
   return o;
 }
 
-commands.watch_events = async (a) => {
-  const seen: Array<Record<string, unknown>> = [];
-  const t0 = Date.now();
-  const off: Array<() => void> = [];
+interface Watch {
+  seen: Array<Record<string, unknown>>;
+  off: Array<() => void>;
+  t0: number;
+}
+
+/** Watches started with action start, collecting until read. The plugin runs one command at a time, so a
+ * blocking listen would hold back the very commands (an export, an encode) whose events it waits for. */
+const watches = new Map<string, Watch>();
+let nextWatch = 1;
+
+function subscribe(categories: string[]): Watch {
+  const w: Watch = { seen: [], off: [], t0: Date.now() };
   const enc = ppro.EncoderManager.getManager();
-  for (const cat of a.events as string[]) {
+  for (const cat of categories) {
     for (const [group, key] of EVENT_SETS[cat]) {
       const table = (C as unknown as Record<string, Record<string, unknown>>)[group];
       if (!table || !(key in table)) continue;
       const name = table[key] as string;
-      const handler = (e?: object) => seen.push({ t: round((Date.now() - t0) / 1000, 100), event: lower(`${group.replace(/Event$/, "")}.${key}`), ...eventFields(e) });
+      const handler = (e?: object) => {
+        if (w.seen.length < 2000) w.seen.push({ t: round((Date.now() - w.t0) / 1000, 100), event: lower(`${group.replace(/Event$/, "")}.${key}`), ...eventFields(e) });
+      };
       if (group === "EncoderEvent") {
         ppro.EventManager.addEventListener(enc, name, handler);
-        off.push(() => ppro.EventManager.removeEventListener(enc, name, handler));
+        w.off.push(() => ppro.EventManager.removeEventListener(enc, name, handler));
       } else {
         ppro.EventManager.addGlobalEventListener(name, handler);
-        off.push(() => ppro.EventManager.removeGlobalEventListener(name, handler));
+        w.off.push(() => ppro.EventManager.removeGlobalEventListener(name, handler));
       }
     }
   }
-  await new Promise((r) => setTimeout(r, (a.seconds ?? 15) * 1000));
-  for (const f of off) {
+  return w;
+}
+
+function unsubscribe(w: Watch): void {
+  for (const f of w.off) {
     try {
       f();
     } catch {
       // already gone
     }
   }
-  return { seconds: a.seconds ?? 15, events: seen.slice(0, 500), ...(seen.length > 500 ? { more: seen.length - 500 } : {}) };
+}
+
+const eventsOf = (w: Watch) => ({ seconds: round((Date.now() - w.t0) / 1000, 10), events: w.seen.slice(0, 500), ...(w.seen.length > 500 ? { more: w.seen.length - 500 } : {}) });
+
+commands.watch_events = async (a) => {
+  const action = a.action ?? "listen";
+  if (action === "start") {
+    const id = "w" + nextWatch++;
+    watches.set(id, subscribe(a.events));
+    return { watch_id: id, note: "Collecting. Run other tools, then watch_events action read with this watch_id." };
+  }
+  if (action === "read") {
+    const w = watches.get(a.watch_id);
+    if (!w) fail("NOT_FOUND", `No watch ${a.watch_id}.`, "Start one with action start; a plugin reload ends running watches.");
+    if (a.stop !== false) {
+      unsubscribe(w);
+      watches.delete(a.watch_id);
+    }
+    return { watch_id: a.watch_id, ...eventsOf(w) };
+  }
+  const w = subscribe(a.events);
+  await new Promise((r) => setTimeout(r, (a.seconds ?? 15) * 1000));
+  unsubscribe(w);
+  return eventsOf(w);
 };
+

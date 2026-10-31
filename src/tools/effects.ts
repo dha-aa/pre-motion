@@ -34,7 +34,7 @@ export function registerEffectTools(r: ToolRegistry): void {
     {
       title: "Get clip",
       description:
-        "One clip's effects in order (index, name, match name) with every parameter: index, name, value (at time, default the clip's start) and keyframe times (s on the timeline) when animated.",
+        "One clip's effects in order (index, name, match name) with their parameters: index, name, value (at time, default the clip's start) and keyframe times (s on the timeline) when animated. Leaves out Premiere's internal parameters (and Lumetri's curves and wheels, which have no value) unless all. For Lumetri Color, grade without settings is shorter.",
       readOnly: true,
       idempotent: true,
       tooLargeHint: "Pass effect to read one effect.",
@@ -44,6 +44,7 @@ export function registerEffectTools(r: ToolRegistry): void {
       clip: clipId,
       effect: effectRef.optional().describe("Only this effect"),
       time: seconds.optional().describe("Read values at this timeline time"),
+      all: z.boolean().default(false).describe("Every named parameter, internal ones too"),
     }),
   );
 
@@ -52,7 +53,7 @@ export function registerEffectTools(r: ToolRegistry): void {
     {
       title: "Apply effect",
       description:
-        'Adds an effect to the end of clips\' effect stacks. Video: a match name or name from list_effects ("PR.ADBE Gaussian Blur 2", "Lumetri Color"); audio: the display name ("Vocal Enhancer"). Then set_param.',
+        'Adds an effect to the end of clips\' effect stacks. Video: a match name or name from list_effects ("AE.ADBE Gaussian Blur 2", "Lumetri Color"); audio: the display name ("Vocal Enhancer"). Then set_param.',
       destructive: false,
     },
     z.strictObject({
@@ -60,6 +61,44 @@ export function registerEffectTools(r: ToolRegistry): void {
       clips: clipIds,
       effect: z.string().min(1),
       index: z.number().int().min(0).optional().describe("Insert at this position in the stack (default: last)"),
+    }),
+  );
+
+  const n = (min: number, max: number, what?: string) => (what ? z.number().min(min).max(max).optional().describe(what) : z.number().min(min).max(max).optional());
+  r.bridged(
+    "grade",
+    {
+      title: "Grade (Lumetri Color)",
+      description:
+        "Sets Lumetri Color settings by name on video clips, in one undo step; a clip without a Lumetri Color gets one. Without settings it reads them. Returns each clip's settings that differ from the defaults. Match shots with measure_frames (reference): its exposure is in stops for exposure; warmer = temperature up, magenta = tint up; saturation is a ratio (x100). The same settings on several clips = a shared look.",
+      destructive: false,
+    },
+    z.strictObject({
+      sequence_id: sequenceId.optional(),
+      clips: clipIds,
+      settings: z
+        .strictObject({
+          exposure: n(-4, 4, "Stops"),
+          contrast: n(-100, 100),
+          highlights: n(-100, 100),
+          shadows: n(-100, 100),
+          whites: n(-100, 100),
+          blacks: n(-100, 100),
+          temperature: n(-100, 100, "+ warmer, - cooler"),
+          tint: n(-100, 100, "+ magenta, - green"),
+          saturation: n(0, 200, "100 = unchanged"),
+          vibrance: n(-100, 100, "Creative: saturates the less saturated colours"),
+          creative_saturation: n(0, 200, "Creative saturation, 100 = unchanged"),
+          faded_film: n(0, 100, "Lifts the blacks into a haze"),
+          sharpen: n(-100, 100, "Below 0 blurs strongly"),
+          vignette: n(-5, 5, "- darkens the edges"),
+          vignette_midpoint: n(0, 100, "default 50"),
+          vignette_roundness: n(-100, 100),
+          vignette_feather: n(0, 100, "default 50"),
+        })
+        .optional(),
+      reset: z.boolean().default(false).describe("Put every setting not given back to its default"),
+      lumetri: z.number().int().min(1).default(1).describe("Which Lumetri Color on the clip (1 = first); one past the last adds a new one"),
     }),
   );
 
@@ -105,7 +144,7 @@ export function registerEffectTools(r: ToolRegistry): void {
     {
       title: "Set parameter",
       description:
-        "Sets an effect parameter on a clip: one value (removes its animation), or keyframes at timeline times with linear / bezier (eased) / hold interpolation. Motion Position is [x,y] normalised to the frame (0.5,0.5 = centre); Scale in %, Rotation in degrees, Opacity 0-100, Volume Level in dB. A MOGRT text parameter takes the new text.",
+        "Sets an effect parameter on a clip: one value (removes its animation), or keyframes at timeline times with linear / bezier (eased) / hold interpolation. Motion Position is [x,y] normalised to the frame (0.5,0.5 = centre); Scale in %, Rotation in degrees, Opacity 0-100, Volume Level in dB; Opacity Blend Mode by name (screen, soft light, multiply, overlay, normal...). A MOGRT text parameter takes the new text. For Lumetri Color use grade.",
     },
     z.strictObject({
       sequence_id: sequenceId.optional(),

@@ -319,8 +319,24 @@ const TRANSITIONS = ["AE.ADBE Cross Dissolve New", "AE.ADBE Dip To Black", "AE.A
 function videoComponents(state: FakeState): Component[] {
   // Order, names and the unnamed placeholder parameter as seen live (26.5).
   return [
-    new Component("Opacity", "AE.ADBE Opacity", [new Param(state, "Opacity", 100), new Param(state, "Blend Mode", 0, false)], true),
+    // Blend Mode 18 is Normal; the second Blend Mode changes nothing (both seen live, 26.5).
+    new Component("Opacity", "AE.ADBE Opacity", [new Param(state, "Opacity", 100), new Param(state, "Blend Mode", 18, false), new Param(state, "Blend Mode", 0, false)], true),
     new Component("Motion", "AE.ADBE Motion", [new Param(state, "Position", [0.5, 0.5]), new Param(state, "Scale", 100), new Param(state, " ", true, false), new Param(state, "Rotation", 0)], true),
+  ];
+}
+
+/** Lumetri Color's parameters in their live order (26.5), shortened: headings are booleans, curves, wheels and
+ * stored data have no value, and names repeat across sections (Saturation, Temperature, Sharpen). */
+function lumetriParams(state: FakeState): Param[] {
+  const P = (name: string, v: unknown) => new Param(state, name, v);
+  return [
+    P("Blob", undefined), P("", undefined), P("Basic Correction", false), P("Input LUT", 0), P("Intensity", 50), P("Color", false), P("White Balance", undefined),
+    P("Temperature", 0), P("Tint", 0), P("Saturation", 100), P("Light", false), P("Exposure", 0), P("Contrast", 0), P("Highlights", 0), P("Shadows", 0),
+    P("Whites", 0), P("Blacks", 0), P("Creative", false), P("Look", 0), P("Intensity", 100), P("Adjustments", false), P("Faded Film", 0), P("Sharpen", 0),
+    P("Vibrance", 0), P("Saturation", 100), P("Curves", false), P("Hue vs Sat", undefined), P("HSL Secondary", false), P("Correction", false),
+    P("Temperature", 0), P("Tint", 0), P("Contrast", 0), P("Sharpen", 0), P("Saturation", 100), P("Vignette", false), P("Amount", 0), P("Midpoint", 50),
+    P("Roundness", 0), P("Feather", 50), P("SpeedGrade Custom", false), P("Custom Layer", true), P("unused", false), P("SemanticAutoTone Progress", -1),
+    P("Auto Tone Analytics Data", undefined), P("LUTAsset", undefined),
   ];
 }
 
@@ -1359,7 +1375,8 @@ export function fakePremiere(opts: { razor?: boolean; ame?: boolean } = {}) {
       importFromJSON: (json: string) => ({ json }),
       createImportTextSegmentsAction: (segs: { json: string }, item: Item): Action => {
         guard(state, "createImportTextSegmentsAction");
-        return { apply: () => (item.transcript = segs.json) };
+        // Accepted, but leaves no transcript at all (seen live, 26.5.2).
+        return { apply: () => (item.transcript = null) };
       },
     },
     Metadata: {
@@ -1460,6 +1477,7 @@ export function fakePremiere(opts: { razor?: boolean; ame?: boolean } = {}) {
       createComponent: async (match: string) => {
         const e = VIDEO_EFFECTS.find((x) => x[1] === match);
         if (!e) throw new Error("unknown match name " + match);
+        if (match === "AE.ADBE Lumetri") return new Component(e[0], e[1], lumetriParams(state));
         return new Component(e[0], e[1], [new Param(state, "Blurriness", 0), new Param(state, "Repeat Edge Pixels", false)]);
       },
     },

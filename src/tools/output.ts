@@ -7,8 +7,10 @@ import * as z from "zod/v4";
 import { ALLOWED_DIRS, EXPORT_TIMEOUT_MS, TEMP_DIR } from "../config.ts";
 import { ToolError } from "../errors.ts";
 import { assertAllowed } from "../sandbox.ts";
+import { decodePng, type Pixels } from "../png.ts";
+import { measure, toMatch } from "../scopes.ts";
 import { WithImages, type ToolRegistry } from "./registry.ts";
-import { seconds, sequenceId } from "./schemas.ts";
+import { clipId, seconds, sequenceId } from "./schemas.ts";
 
 /** Waits for a file Premiere writes in the background to appear and stop growing for stableMs. */
 export async function waitForFile(path: string, ms: number, stableMs = 200, signal?: AbortSignal): Promise<number> {
@@ -59,6 +61,84 @@ export function registerOutputTools(r: ToolRegistry): void {
         }
         const { frames, ...info } = res;
         return new WithImages({ ...info, times: frames.map((f) => f.time) }, images);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  r.tool(
+    "measure_frames",
+    {
+      title: "Measure frames",
+      description:
+        "Lumetri-scope numbers for rendered frames, without images (cheap): luma p5/p50/p95 (exposure), mean RGB, saturation, clipped / crushed share, and neutral = red and blue relative to green on near-grey pixels (white balance; 1,1 is neutral). Per clip (samples spread over each) or per time. With reference: match = what each clip needs to look like it (exposure in stops for grade; shadows / highlights as luma changes; saturation as a ratio; white_balance warmer or cooler). Measures the whole render (every track). Shots of different things differ naturally (a bright field vs a dark sky): match like with like through region, and treat match as a starting point.",
+      readOnly: true,
+      idempotent: true,
+    },
+    z.strictObject({
+      sequence_id: sequenceId.optional(),
+      clips: z.array(clipId).min(1).max(16).optional().describe("Video clips to measure, e.g. [\"V1.1\",\"V1.2\"]"),
+      times: z.array(seconds).min(1).max(24).optional().describe("Or these timeline times, each on its own"),
+      samples: z.number().int().min(1).max(8).default(3).describe("Frames per clip, spread over it"),
+      reference: clipId.optional().describe("Clip to match the others to (measured too)"),
+      region: z
+        .tuple([z.number().min(0).max(1), z.number().min(0).max(1), z.number().min(0.01).max(1), z.number().min(0.01).max(1)])
+        .optional()
+        .describe("Only [x, y, width, height] of the frame, 0-1 from the top left (e.g. the sky, a face, a white wall)"),
+      width: z.number().int().min(64).max(640).default(320).describe("Analysis width in px"),
+    }),
+    async (a, signal) => {
+      if (a.clips && a.times) throw new ToolError("BAD_ARGS", "Pass clips or times, not both.");
+      if (a.reference && !a.clips) throw new ToolError("BAD_ARGS", "reference needs clips.", 'e.g. clips ["V1.2","V1.3"], reference "V1.1".');
+      const groups: Array<{ key: string; times: number[] }> = [];
+      if (a.clips) {
+        const ids = [...new Set([...(a.reference ? [a.reference] : []), ...a.clips].map((c) => c.toUpperCase()))];
+        if (ids.some((c) => !c.startsWith("V"))) throw new ToolError("BAD_ARGS", "Only video clips have frames.", "Use V clips.");
+        const seq = (await r.call("get_sequence", { sequence_id: a.sequence_id, tracks: [...new Set(ids.map((c) => c.split(".")[0]))] }, signal)) as {
+          tracks: Array<{ clips: Array<{ id: string; start: number; end: number }> }>;
+        };
+        const all = new Map(seq.tracks.flatMap((t) => t.clips).map((c) => [c.id.toUpperCase(), c]));
+        for (const id of ids) {
+          const c = all.get(id);
+          if (!c) throw new ToolError("NOT_FOUND", `No clip ${id}.`, "get_sequence lists the clips.");
+          const n = a.samples;
+          groups.push({ key: id, times: Array.from({ length: n }, (_, i) => Math.round((c.start + ((i + 0.5) / n) * (c.end - c.start)) * 1000) / 1000) });
+        }
+      } else if (a.times) for (const t of a.times) groups.push({ key: String(t), times: [t] });
+      const times = groups.flatMap((g) => g.times);
+      const dir = join(TEMP_DIR, "measure-" + randomBytes(4).toString("hex"));
+      mkdirSync(dir, { recursive: true });
+      try {
+        const res = (await r.call("preview_frame", { sequence_id: a.sequence_id, times: times.length ? times : undefined, width: a.width, dir }, signal)) as {
+          sequence: string;
+          frames: Array<{ time: number; file: string }>;
+        };
+        const pixels: Pixels[] = [];
+        for (const f of res.frames) {
+          const path = join(dir, f.file);
+          await waitForFile(path, 15_000);
+          pixels.push(decodePng(readFileSync(path)));
+        }
+        if (!groups.length) return { sequence: res.sequence, frames: [{ time: res.frames[0].time, ...measure(pixels, a.region) }] };
+        let at = 0;
+        const scopes = groups.map((g) => {
+          const mine = pixels.slice(at, (at += g.times.length));
+          return { key: g.key, times: res.frames.slice(at - g.times.length, at).map((f) => f.time), scope: measure(mine, a.region) };
+        });
+        const ref = a.reference ? scopes.find((s) => s.key === a.reference!.toUpperCase())!.scope : undefined;
+        if (!a.clips) return { sequence: res.sequence, frames: scopes.map((s) => ({ time: s.times[0], ...s.scope })) };
+        return {
+          sequence: res.sequence,
+          ...(a.region ? { region: a.region } : {}),
+          clips: scopes.map((s) => ({
+            clip: s.key,
+            times: s.times,
+            ...s.scope,
+            ...(ref && s.key !== a.reference!.toUpperCase() ? { match: toMatch(s.scope, ref) } : {}),
+            ...(ref && s.key === a.reference!.toUpperCase() ? { reference: true } : {}),
+          })),
+        };
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

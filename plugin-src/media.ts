@@ -159,7 +159,12 @@ commands.transcribe = async (a) => {
     const c = await item();
     const segs = T.importFromJSON(a.json);
     commit(p, "import transcript", () => [T.createImportTextSegmentsAction(segs, c)]);
-    return { imported: true, transcript: T.hasTranscript(await item()) };
+    // Premiere 26.5.2 accepts the import, then has no transcript at all, even one it had (seen live, both import
+    // routes): say so instead of reporting success.
+    if (!T.hasTranscript(await item())) {
+      fail("PR_ERROR", "Premiere accepted the transcript but kept none (a known 26.5 problem); the item now has no transcript.", "Run transcribe with action transcribe to get Premiere's own transcript back.");
+    }
+    return { imported: true };
   }
   if (a.action === "transcribe" && (a.force || !T.hasTranscript(await item()))) {
     if (a.language && !T.isLanguagePackAvailable(a.language)) fail("NOT_FOUND", `The ${a.language} language pack is not installed.`, "transcribe action languages lists them; install packs in Premiere's Text panel.");

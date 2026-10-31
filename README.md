@@ -16,7 +16,7 @@ token, mode 0600); the plugin checks that folder every 2 s and connects to every
 Claude sessions can share one Premiere. Commands run one at a time. Every change is made inside
 `project.lockedAccess` and committed with `executeTransaction`: one tool call is one undo step in Premiere.
 
-Status: **0.2.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
+Status: **0.3.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
 Premiere (`npm test`). The 0.1 tools were run and fixed against real Premiere 26.5.2 (quirks in `CLAUDE.md`); the
 0.2 additions (media, transcripts, metadata, interchange, settings, events) are tested against the fake only so far.
 
@@ -72,9 +72,10 @@ with the new ids. Times are seconds on the timeline (snapped to frames).
 | | `transition` | Video transitions at clip starts / ends (default Cross Dissolve), or remove them. |
 | | `insert_mogrt` | Put a motion graphics template (title, lower third) on the timeline. |
 | Effects | `list_effects` | Installed video effects, audio effects, transitions. |
-| | `get_clip` | A clip's effects with every parameter's value and keyframe times. |
+| | `get_clip` | A clip's effects with their parameters' values and keyframe times (internal ones with `all`). |
 | | `apply_effect` / `remove_effect` | Add effects (video by name or match name, audio by name); remove them. |
-| | `set_param` | A value or keyframes (linear / bezier / hold) on any parameter: Motion, Opacity, Volume, effects, MOGRT text. |
+| | `set_param` | A value or keyframes (linear / bezier / hold) on any parameter: Motion, Opacity (blend mode by name), Volume, effects, MOGRT text. |
+| | `grade` | Lumetri Color by name (exposure, temperature, tint, saturation, vibrance, faded film, vignette...), several clips in one undo step. |
 | Media | `get_item` | One item in full: interpretation (fps, pixel aspect, alpha, fields), proxy, LUTs, multicam, transcript, XMP. |
 | | `edit_media` | Subclip, relink, proxy, offline, refresh, interpret fps / pixel aspect / alpha / fields, scale to frame, input LUT, in / out. |
 | | `transcribe` | Premiere's Speech to Text: transcribe an item, get its words with source and timeline times, import a transcript. |
@@ -92,6 +93,7 @@ with the new ids. Times are seconds on the timeline (snapped to frames).
 | | `app_settings` | Preferences, scratch disks, ingest, graphics white level, AE / AME installed. |
 | | `watch_events` | Listen for project, selection, sequence, render, import / export events for some seconds. |
 | Output | `preview_frame` | PNG frames at up to 9 times, to check the edit. |
+| | `measure_frames` | Scope numbers per clip or time (exposure, white balance, saturation, clipping), and what matches a reference clip. |
 | | `export_sequence` | Render with an .epr preset now (waits for the file) or queue it in Media Encoder. |
 | Other | `batch` | Several calls in one request; `"$2.placed.0"` uses step 2's result. |
 | | `run_script` | JavaScript in the plugin with `ppro` and `project` (off unless `PRE_MOTION_ALLOW_SCRIPT=1`). |

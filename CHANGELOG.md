@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0 (2026-10-31)
+
+Colour work without guessing or pictures.
+- `measure_frames`: Lumetri-scope numbers from rendered frames (luma p5 / p50 / p95, RGB, saturation, clipping,
+  white balance on near-neutral pixels), per clip or per time, optionally for a region; with a reference clip,
+  what each clip needs to match (exposure in stops, shadows, highlights, saturation, warmer / cooler). A few hundred
+  tokens where matching by eye took a dozen images.
+- `grade`: Lumetri Color settings by name (exposure, contrast, highlights, shadows, whites, blacks, temperature,
+  tint, saturation, vibrance, faded film, sharpen, vignette...) on several clips in one undo step; adds a Lumetri
+  Color where there is none; reads and resets. Lumetri repeats parameter names in its sections, so each is found
+  under its own section heading rather than by index.
+- `set_param` takes Opacity's Blend Mode by name (screen, soft light, multiply...); `get_clip` shows it by name.
+- `get_clip` leaves out Premiere's internal parameters (Lumetri's stored data, unused slots, curves and wheels
+  with no value, Opacity's second Blend Mode) unless `all`: a clip with Lumetri Color, 4,256 -> 3,162 characters
+  live. `grade` without settings reads the same grade in about 200.
+- `apply_effect`'s example match name was wrong (`AE.ADBE Gaussian Blur 2`).
+
+## 0.2.1 (2026-10-31)
+
+- `close_project` takes the path of the project to close and refuses when another one is active (a discard once
+  closed the wrong project, because the active project is whichever the user last clicked).
+- `watch_events` start / read: collecting no longer blocks other tools, so an export's or encode's events can be
+  caught (the plugin runs one command at a time; a blocking listen held them back).
+- `transcribe` import fails clearly: Premiere 26.5.2 accepts an imported transcript and then keeps none.
+- `app_settings` changes one scratch disk at a time (the schema demanded all six).
+- `insert_mogrt` from a library names what to check when Premiere can't find the template.
+
 ## 0.2.0 (2026-10-30)
 
 Covers the rest of Premiere's 26.5 UXP API. 18 new tools: `get_item`, `edit_media` (subclips, relink, proxies,

@@ -213,7 +213,10 @@ commands.insert_mogrt = async (a) => {
       error = { e };
     }
   });
-  if (error) throw (error as { e: unknown }).e;
+  if (error) {
+    if (!a.path) fail("NOT_FOUND", `Premiere could not insert "${a.element}" from the library "${a.library}": ${toErr((error as { e: unknown }).e).message}`, "Check both names exactly as the Creative Cloud Libraries panel shows them, and that the library is synced.");
+    throw (error as { e: unknown }).e;
+  }
   if (!items || !items.length) {
     fail("PR_ERROR", `Premiere did not insert ${a.path ?? a.element}.`, a.path ? "Check it is a .mogrt made for Premiere (find_presets kind mogrt)." : "Check the Creative Cloud Library and template names.");
   }

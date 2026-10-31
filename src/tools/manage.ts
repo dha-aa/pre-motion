@@ -21,16 +21,27 @@ export function registerManageTools(r: ToolRegistry): void {
     },
   );
 
-  r.bridged(
+  r.tool(
     "close_project",
     {
       title: "Close project",
-      description: "Closes the active project. Unsaved changes are kept only with save: true; discard: true closes without saving (they are lost).",
+      description:
+        "Closes the active project, only if it is the one at path (the user may have switched projects). Unsaved changes are kept only with save: true; discard: true closes without saving (they are lost).",
     },
-    z.strictObject({ save: z.boolean().default(false), discard: z.boolean().default(false) }),
-    (a) => {
+    z.strictObject({
+      path: filePath.describe("The .prproj expected to be active: nothing closes if another one is"),
+      save: z.boolean().default(false),
+      discard: z.boolean().default(false),
+    }),
+    async (a, signal) => {
       if (a.save === a.discard) throw new ToolError("BAD_ARGS", "Pass save: true or discard: true.", "Closing would otherwise lose unsaved work silently.");
-      return a;
+      // Checked right before closing: the active project is whichever the user last clicked, not the one a model
+      // opened (a discard once closed the wrong project).
+      const active = (await r.call("get_project", { depth: 0 }, signal)) as { path?: string };
+      if (active.path !== a.path) {
+        throw new ToolError("BAD_ARGS", `Not closed: the active project is ${active.path}, not ${a.path}.`, "Ask the user which project to close, or open_project the one to close first.");
+      }
+      return r.call("close_project", { save: a.save, discard: a.discard }, signal);
     },
   );
 
@@ -191,8 +202,9 @@ export function registerManageTools(r: ToolRegistry): void {
       preferences: z
         .strictObject({ auto_peak_generation: z.boolean().optional(), import_workspace: z.boolean().optional(), show_quickstart_dialog: z.boolean().optional() })
         .optional(),
+      // An object of optional keys: zod 4's record with enum keys would demand every folder.
       scratch_disks: z
-        .record(z.enum(["capture", "audio_preview", "video_preview", "auto_save", "ccl_libraries", "capsule_media"]), z.enum(["same_as_project", "my_documents"]))
+        .strictObject(Object.fromEntries(["capture", "audio_preview", "video_preview", "auto_save", "ccl_libraries", "capsule_media"].map((k) => [k, z.enum(["same_as_project", "my_documents"]).optional()])))
         .optional(),
       ingest: z.boolean().optional().describe("Turn the project's ingest on or off"),
       pause_growing: z.boolean().optional().describe("Stop (true) or resume refreshing media still being recorded"),
@@ -204,16 +216,22 @@ export function registerManageTools(r: ToolRegistry): void {
     {
       title: "Watch events",
       description:
-        "Listens for Premiere events for some seconds and returns what happened: project opened / closed / changed / activated / Project panel selection, sequence activated / closed / selection, render progress / done / error (Media Encoder), import and export finished. Blocks other tools while it listens.",
+        "Premiere events: project opened / closed / changed / activated / Project panel selection, sequence activated / closed / selection, render queued / progress / done / error (Media Encoder), import and export finished. start begins collecting and returns at once (run an export or encode, then read with the watch_id); listen waits seconds for what the user does by hand (it holds other tools back meanwhile).",
       readOnly: true,
     },
     z.strictObject({
+      action: z.enum(["listen", "start", "read"]).default("listen"),
       events: z
         .array(z.enum(["project", "selection", "sequence", "render", "import", "export"]))
         .min(1)
         .default(["project", "sequence", "render"]),
-      seconds: z.number().min(1).max(120).default(15),
+      seconds: z.number().min(1).max(50).default(15).describe("listen: how long (under the client's request timeout)"),
+      watch_id: z.string().optional().describe("read: the id start returned"),
+      stop: z.boolean().default(true).describe("read: stop collecting afterwards"),
     }),
-    async (a, signal) => r.call("watch_events", a, signal, (a.seconds + 10) * 1000),
+    async (a, signal) => {
+      if (a.action === "read" && !a.watch_id) throw new ToolError("BAD_ARGS", "read needs the watch_id that start returned.");
+      return r.call("watch_events", a, signal, a.action === "listen" ? (a.seconds + 10) * 1000 : undefined);
+    },
   );
 }

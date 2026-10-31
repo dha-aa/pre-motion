@@ -13,8 +13,8 @@ const EXPECTED_TOOLS = [
   "add_marker", "app_settings", "apply_effect", "batch", "close_project", "create_bin", "create_sequence",
   "delete_clips", "detect_scenes", "duplicate_clip", "duplicate_sequence", "edit_item", "edit_keyframes",
   "edit_marker", "edit_media", "encode", "export_sequence", "export_timeline", "find_presets", "get_clip",
-  "get_item", "get_project", "get_sequence", "import_from", "import_media", "insert_mogrt", "list_effects",
-  "metadata", "new_project", "open_project", "place_clip", "preview_frame", "properties", "remove_effect",
+  "get_item", "get_project", "get_sequence", "grade", "import_from", "import_media", "insert_mogrt", "list_effects",
+  "measure_frames", "metadata", "new_project", "open_project", "place_clip", "preview_frame", "properties", "remove_effect",
   "run_script", "save_project", "selection", "set_clip", "set_param", "set_sequence", "set_track", "source_monitor",
   "split_clip", "subsequence", "transcribe", "transition", "uxp_docs", "watch_events",
 ];
@@ -173,6 +173,19 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal(imgs[0].mimeType, "image/png");
   assert.ok(!readdirSync(join(tmpdir(), "pre-motion")).some((d) => d.startsWith("frames-") && readdirSync(join(tmpdir(), "pre-motion", d)).length), "frames are cleaned up");
 
+  // measure_frames: numbers, no images; the fake renders flat grey, so every clip matches the reference.
+  const scopes = await s.call("measure_frames", { clips: ["V1.2"], reference: "V1.1", samples: 2, width: 64 });
+  assert.equal(scopes.isError, false, JSON.stringify(scopes.json));
+  assert.equal(scopes.content.filter((c) => c.type === "image").length, 0);
+  assert.deepEqual(scopes.json.clips.map((c: any) => [c.clip, c.times.length, c.reference ?? false]), [["V1.1", 2, true], ["V1.2", 2, false]]);
+  assert.deepEqual(scopes.json.clips[1].match, { exposure: 0, shadows: 0, highlights: 0, saturation: 1, white_balance: { r: 0, b: 0, warmer: false } });
+  assert.equal(scopes.json.clips[0].luma.p50, 0.502);
+  const at = await s.call("measure_frames", { times: [1], region: [0, 0, 0.5, 0.5] });
+  assert.deepEqual(at.json.frames.map((f: any) => [f.time, f.neutral]), [[1, { r: 1, b: 1, share: 1 }]]);
+  assert.equal((await s.call("measure_frames", { clips: ["A1.1"] })).json.error.code, "BAD_ARGS");
+  assert.equal((await s.call("measure_frames", { clips: ["V1.9"] })).json.error.code, "NOT_FOUND");
+  assert.ok(!readdirSync(join(tmpdir(), "pre-motion")).some((d) => d.startsWith("measure-")), "measured frames are cleaned up");
+
   const found = await s.call("find_presets", { query: "h264 high", kind: "export" });
   assert.equal(found.json.presets.length, 1);
   assert.equal(found.json.presets[0].format, "H264");
@@ -193,6 +206,11 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal(await code("run_script", { code: "return 1" }), "FORBIDDEN");
   // One undo step per change; failed and refused calls left none.
   assert.deepEqual(p.state.transactions, ["MCP: sequence settings", "MCP: place clip", "MCP: place clip", "MCP: add transition", "MCP: set clip"]);
+  // close_project closes only the project it names, and only with save or discard.
+  assert.equal(await code("close_project", { path: "/other/Other.prproj", discard: true }), "BAD_ARGS");
+  assert.equal(await code("close_project", { path: "/projects/Test.prproj" }), "BAD_ARGS");
+  assert.equal(p.current()!.closed, false, "nothing was closed");
+  assert.equal(await code("app_settings", { scratch_disks: { auto_save: "my_documents" } }), undefined, "one scratch disk at a time");
   await s.close();
 });
 

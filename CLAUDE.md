@@ -17,7 +17,8 @@ npm run typecheck
   send `cancel`, warns when the plugin build differs from `plugin/js/build.json`) · `src/sandbox.ts` path checks ·
   `src/slim.ts` (slimmed tools/list, SDK validation errors -> BAD_ARGS) · `src/docs.ts` (UXP docs cache/search).
 - `src/tools/registry.ts` `ToolRegistry.bridged` / `.tool`; bridged tools are also kept in `steps` for `batch`.
-  Tools by group: `project`, `sequence`, `timeline`, `effects`, `output`, `meta` (batch, run_script, uxp_docs);
+  Tools by group: `project`, `sequence`, `timeline`, `effects` (grade too), `output` (measure_frames: `src/png.ts`
+  decodes, `src/scopes.ts` measures), `meta` (batch, run_script, uxp_docs);
   shared schemas in `schemas.ts`. MCP SDK **v2** (`@modelcontextprotocol/server`, `zod/v4`); every schema is a
   `z.strictObject` (static test).
 - `plugin-src/*.ts` the plugin: script files with no imports, compiled to `build/plugin/` and joined in `MODULES`
@@ -100,9 +101,31 @@ shot change), new_project, close_project discard. Found and fixed:
 - A subclip's media duration is the whole file; its length is its in..out.
 - Scene Edit Detection finds nothing in one continuous shot (correct, not a bug); offline clips are skipped.
 
-Not yet run live: metadata set_xmp / set_project / purge_cache, transcribe import, app_settings changes,
-insert_mogrt from a library, encode with start, watch_events with real render events.
+Also passed live (0.2.1 checks): metadata set_xmp / set_project round trips, purge_cache, app_settings one
+scratch disk, encode with the queue started (AME wrote the file), the close_project path guard.
+- Transcript import is broken in 26.5.2: createImportTextSegmentsAction commits, then the item has no transcript
+  at all (both importFromJSON routes, even right after Speech to Text made one). transcribe import reports it.
+- Speech to Text on a clip without speech gives an empty transcript, language "und-zz".
+- insertMogrtFromLibrary with unknown names throws "Invalid parameter.".
+- A blocking watch_events holds the plugin queue, so commands sent meanwhile run after it: start / read instead.
+
+Not yet run live: insert_mogrt from a real library, watch_events start / read with real render events.
+
+## Colour (0.3, live 26.5.2)
+
+- Opacity has two "Blend Mode" parameters: the first is real (18 = normal), the second changes nothing. The codes
+  are the mode names in alphabetical order, then subtract (25) and divide (26): screen 22, soft light 23, multiply
+  17, overlay 19, linear dodge (add) 14. 22 of the 27 were checked by rendering against their formula; color,
+  dissolve, hue, luminosity and saturation are placed by the alphabetical order (at 100% opacity they can't be
+  told apart from their neighbours that way).
+- Several Lumetri parameters set in one transaction all apply (one undo step); `grade` relies on it.
+- Lumetri repeats names (Saturation in Basic Correction, Creative and HSL; Temperature, Contrast, Sharpen twice):
+  `grade` finds each after its section heading. Two Lumetri instances with the same values can render differently
+  (hidden state, e.g. SemanticAutoTone Progress): measure, don't assume.
+- Creative Sharpen below 0 blurs the whole frame heavily. The Gaussian Blur match name is `AE.ADBE Gaussian Blur 2`.
+- `duplicate_clip` works live: the copy keeps its effects; video only.
+- preview_frame PNGs are 8-bit RGBA with a cICP chunk; measure_frames decodes them on the server.
 
 ## Still to verify in real Premiere (needs edits)
 
-- Keyframe times on clips with speed != 1. Marker edits after the invalidation fix. `duplicate_clip`.
+- Keyframe times on clips with speed != 1. Marker edits after the invalidation fix.
