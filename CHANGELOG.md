@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 (2026-10-31)
+
+- `captions`: SRT or WebVTT from a clip's transcript, timed on the sequence: 1-2 balanced lines, cues ending at
+  sentence ends, pauses and clauses (when full, before "and", "that", "because"... rather than mid-phrase), no line
+  ending on "the" / "a" / "to"..., lone words joined to a neighbour, each cue held a little without overlapping the
+  next. Premiere 26.5's API can't create captions (caption tracks are read-only; an imported SRT can't be placed
+  by script: silently ignored, or "Invalid parameter." once it has an in/out): the user drags the file onto the
+  timeline, which makes an editable caption track.
+  Clean verbatim by default, as broadcast subtitles are: no um / uh, stutters or restarts ("your your life",
+  "you can you can"), and no full stop where the speaker only paused ("I would say is." -> "is:"); repeats across
+  sentences and for emphasis stay. Cues too fast to read (over 20 characters a second) stay longer, delaying the
+  next by at most 0.5 s. `clean: false` keeps every word.
+- `insert_mogrt` waits for the template to load: Premiere adds a graphic's Text effect a moment after inserting it,
+  so it seemed to have none.
+- `set_param` on a graphic's text says it needs Premiere 27.0 (MogrtText) instead of "Illegal Parameter type".
+
 ## 0.3.0 (2026-10-31)
 
 Colour work without guessing or pictures.

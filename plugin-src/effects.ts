@@ -317,10 +317,20 @@ commands.remove_effect = async (a) => {
 /** A value as the parameter's type wants it; a MOGRT text parameter keeps its styling and takes new text. */
 async function paramValue(param: ComponentParam, v: unknown): Promise<unknown> {
   if (typeof v === "string") {
-    const start = (await param.getStartValue()) as unknown;
+    const start = (await maybe(() => param.getStartValue())) as unknown;
     if (start && typeof (start as { setText?: unknown }).setText === "function") {
       (start as { setText(t: string): boolean }).setText(v);
       return start;
+    }
+    // A graphic's text needs MogrtText (Premiere 27.0); before it, Premiere rejects every value (seen live, 26.5.2).
+    const current = start && typeof start === "object" ? (start as { value?: unknown }).value : start;
+    if (typeof current !== "string") {
+      const has = (ppro as unknown as { MogrtText?: unknown }).MogrtText;
+      fail(
+        "UNSUPPORTED",
+        has ? `${param.displayName} doesn't take text.` : `${param.displayName} can't be set from a script before Premiere 27.0 (it has no MogrtText).`,
+        has ? "get_clip shows the parameter's value type." : "Change it in the Essential Graphics panel. For captions, write an SRT with the captions tool and drag it onto the timeline.",
+      );
     }
     return v;
   }

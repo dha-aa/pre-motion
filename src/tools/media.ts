@@ -1,5 +1,8 @@
 // Source media: inspect and change project items (subclips, proxies, relink, interpretation), transcripts, metadata.
+import { writeFileSync } from "node:fs";
+import { extname } from "node:path";
 import * as z from "zod/v4";
+import { clean, cues, DEFAULTS, toSrt, toVtt, type Word } from "../captions.ts";
 import { ALLOWED_DIRS } from "../config.ts";
 import { ToolError } from "../errors.ts";
 import { assertAllowed } from "../sandbox.ts";
@@ -77,7 +80,7 @@ export function registerMediaTools(r: ToolRegistry): void {
     {
       title: "Transcribe",
       description:
-        "Premiere's own speech to text (Speech to Text, on this machine). transcribe a clip item (language code from languages), then get its words with start/end in s; pass clip (a timeline clip of that item) to get timeline times too, for captions. import loads a transcript JSON (Adobe's format) onto the item.",
+        "Premiere's own speech to text (Speech to Text, on this machine). transcribe a clip item (language code from languages), then get its words with start/end in s; pass clip (a timeline clip of that item) to get timeline times too. For captions, use captions after transcribing. import loads a transcript JSON (Adobe's format) onto the item.",
       timeoutMs: 20 * 60_000,
     },
     z.strictObject({
@@ -94,6 +97,57 @@ export function registerMediaTools(r: ToolRegistry): void {
       if (a.action !== "languages" && !a.item_id) throw new ToolError("BAD_ARGS", `${a.action} needs item_id.`);
       if (a.action === "import" && !a.json) throw new ToolError("BAD_ARGS", "import needs json.");
       return a;
+    },
+  );
+
+  r.tool(
+    "captions",
+    {
+      title: "Captions",
+      description:
+        "Writes captions (SRT or WebVTT) from a timeline clip's transcript (run transcribe first): clean verbatim by default (no um / uh, stutters or restarts), cues of 1-2 balanced lines, split at sentence ends, pauses, clauses and length, at most 20 characters a second, timed to the words on the sequence's timeline. Premiere's API can't add captions itself: the user drags the file onto the timeline at 00:00 (or imports it), which makes an editable caption track. Returns the file, the cue count and the first cues.",
+      destructive: false,
+    },
+    z.strictObject({
+      sequence_id: sequenceId.optional(),
+      clip: clipId.describe("Timeline clip whose item has a transcript, e.g. \"V1.1\""),
+      output: filePath.describe("Absolute path ending in .srt or .vtt"),
+      max_chars: z.number().int().min(16).max(80).default(DEFAULTS.maxChars).describe("Characters per line (42 broadcast; 32 for small or vertical frames)"),
+      lines: z.union([z.literal(1), z.literal(2)]).default(DEFAULTS.lines),
+      max_duration: z.number().min(1).max(15).default(DEFAULTS.maxDuration).describe("Longest cue in s"),
+      min_duration: z.number().min(0.3).max(5).default(DEFAULTS.minDuration).describe("Shortest cue in s (when the next leaves room)"),
+      gap: z.number().min(0.1).max(5).default(DEFAULTS.gap).describe("A pause this long (s) starts a new cue"),
+      clean: z.boolean().default(true).describe("Clean verbatim: drop um / uh, stutters and restarts, full stops mid-thought. false: every word as transcribed"),
+    }),
+    async (a, signal) => {
+      const ext = extname(a.output).toLowerCase();
+      if (ext !== ".srt" && ext !== ".vtt") throw new ToolError("BAD_ARGS", "output must end in .srt or .vtt.");
+      const output = assertAllowed(a.output, ALLOWED_DIRS);
+      const track = a.clip.split(".")[0].toUpperCase();
+      const seq = (await r.call("get_sequence", { sequence_id: a.sequence_id, tracks: [track] }, signal)) as { tracks: Array<{ clips: Array<{ id: string; start: number; end: number; item_id?: string }> }> };
+      const clip = seq.tracks.flatMap((t) => t.clips).find((c) => c.id.toUpperCase() === a.clip.toUpperCase());
+      if (!clip) throw new ToolError("NOT_FOUND", `No clip ${a.clip}.`, "get_sequence lists the clips.");
+      if (!clip.item_id) throw new ToolError("BAD_ARGS", `${a.clip} has no media item (a graphic or nested sequence?).`, "Pass the clip of the video or audio that was transcribed.");
+      const t = (await r.call("transcribe", { action: "get", item_id: clip.item_id, sequence_id: a.sequence_id, clip: a.clip }, signal)) as {
+        language?: string;
+        words: Array<{ text: string; timeline?: [number, number]; eos?: boolean }>;
+      };
+      // Only the words the clip shows, at their timeline times.
+      const words: Word[] = t.words
+        .filter((w) => w.timeline && w.timeline[0] >= clip.start - 0.01 && w.timeline[0] < clip.end)
+        .map((w) => ({ text: w.text, start: w.timeline![0], end: Math.min(w.timeline![1], clip.end), ...(w.eos ? { eos: true } : {}) }));
+      if (!words.length) throw new ToolError("NOT_FOUND", `The transcript has no words inside ${a.clip}.`, "Check the clip, or transcribe again (action transcribe, force).");
+      const cs = cues(a.clean ? clean(words) : words, { maxChars: a.max_chars, lines: a.lines, maxDuration: a.max_duration, minDuration: a.min_duration, gap: a.gap });
+      writeFileSync(output, ext === ".srt" ? toSrt(cs) : toVtt(cs));
+      return {
+        output,
+        ...(t.language ? { language: t.language } : {}),
+        cues: cs.length,
+        from: cs[0].start,
+        to: cs[cs.length - 1].end,
+        first: cs.slice(0, 3).map((c) => ({ start: c.start, end: c.end, text: c.lines.join(" / ") })),
+        next: "Drag the file onto the timeline at 00:00 (or File > Import, then drag it): Premiere makes a caption track from it.",
+      };
     },
   );
 

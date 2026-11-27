@@ -126,6 +126,25 @@ Not yet run live: insert_mogrt from a real library, watch_events start / read wi
 - `duplicate_clip` works live: the copy keeps its effects; video only.
 - preview_frame PNGs are 8-bit RGBA with a cICP chunk; measure_frames decodes them on the server.
 
+## Captions and graphic text (0.4, live 26.5.2)
+
+- No script can create captions: CaptionTrack is read-only (getTrackItems, name, mute), no editor action makes
+  caption items or tracks, and no undocumented method exists. An imported .srt becomes a clip item (in/out
+  -400000); createOverwriteItemAction / createInsertProjectItemAction with it commit and place nothing, and with an
+  in/out set throw "Invalid parameter.". So `captions` writes the file and the user drags it in.
+  Also tried: createAddItemAction / createAddItemsAction (undocumented; length 0; createAddItemAction wants 7+
+  arguments, a number or flag 5th: "Not Enough Parameters" / "Illegal Parameter type"), createSequenceFromMedia
+  with the SRT (a sequence with no caption track), Transcript / TextSegments (no caption methods). Adobe's forums
+  (2026) agree: UXP can import an SRT, nothing more.
+- Caption items CAN be removed: CaptionTrack.getTrackItems(CLIP) into a TrackItemSelection, then
+  createRemoveItemsAction(sel, false, MediaType.ANY) removes them (the empty track stays). Create no, delete yes.
+- A graphic's Source Text (AE.ADBE Text) can't be read or written before 27.0: getStartValue is null,
+  getValueAtTime throws, getKeyframePtr and createKeyframe(string) throw "Illegal Parameter type". MogrtText (27.0)
+  is absent from `ppro`. The stock Captions and Subtitles .mogrt files do have a Text effect (and a Shape) once
+  loaded: just as unsettable.
+- insertMogrtFromPath returns before the graphic loads: Vector Motion first (briefly without parameters), the
+  Text effect about a second later. `insert_mogrt` waits for it (`graphicsLoaded`, timeline.ts).
+
 ## Still to verify in real Premiere (needs edits)
 
 - Keyframe times on clips with speed != 1. Marker edits after the invalidation fix.

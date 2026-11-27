@@ -220,5 +220,35 @@ commands.insert_mogrt = async (a) => {
   if (!items || !items.length) {
     fail("PR_ERROR", `Premiere did not insert ${a.path ?? a.element}.`, a.path ? "Check it is a .mogrt made for Premiere (find_presets kind mogrt)." : "Check the Creative Cloud Library and template names.");
   }
-  return changed(seq, [vt, at], { placed: await clipsStartingAt(seq, [vt, at], time, rate) });
+  const placed = await clipsStartingAt(seq, [vt, at], time, rate);
+  const ready = await graphicsLoaded(seq, placed.filter((id) => id.startsWith("V")));
+  return changed(seq, [vt, at], { placed, ...(ready ? {} : { note: "Premiere was still loading the template: read it with get_clip in a moment." }) });
 };
+
+/** A just-inserted graphic gets its effects a moment later (seen live, 26.5.2: Vector Motion first, Text after):
+ * waits until each has a text effect and the effect list stops changing, at most about 4 s. */
+async function graphicsLoaded(seq: Sequence, ids: string[]): Promise<boolean> {
+  const end = Date.now() + 4000;
+  let last = "";
+  let same = 0;
+  while (Date.now() < end) {
+    let sig = "";
+    let text = true;
+    for (const id of ids) {
+      const c = await maybe(() => findClip(seq, id));
+      if (!c) {
+        text = false;
+        continue;
+      }
+      const comps = await componentsOf(await chainOf(c));
+      sig += comps.map((x) => `${x.match}:${x.comp.getParamCount()}`).join(",") + ";";
+      if (!comps.some((x) => /Text|Capsule/.test(x.match))) text = false;
+    }
+    same = sig === last ? same + 1 : 0;
+    last = sig;
+    // Settled: with a text effect, two unchanged reads; a template without one, ten (1.5 s).
+    if (same >= (text ? 2 : 10)) return true;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return false;
+}

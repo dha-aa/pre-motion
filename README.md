@@ -16,7 +16,7 @@ token, mode 0600); the plugin checks that folder every 2 s and connects to every
 Claude sessions can share one Premiere. Commands run one at a time. Every change is made inside
 `project.lockedAccess` and committed with `executeTransaction`: one tool call is one undo step in Premiere.
 
-Status: **0.3.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
+Status: **0.4.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
 Premiere (`npm test`). The 0.1 tools were run and fixed against real Premiere 26.5.2 (quirks in `CLAUDE.md`); the
 0.2 additions (media, transcripts, metadata, interchange, settings, events) are tested against the fake only so far.
 
@@ -79,6 +79,7 @@ with the new ids. Times are seconds on the timeline (snapped to frames).
 | Media | `get_item` | One item in full: interpretation (fps, pixel aspect, alpha, fields), proxy, LUTs, multicam, transcript, XMP. |
 | | `edit_media` | Subclip, relink, proxy, offline, refresh, interpret fps / pixel aspect / alpha / fields, scale to frame, input LUT, in / out. |
 | | `transcribe` | Premiere's Speech to Text: transcribe an item, get its words with source and timeline times, import a transcript. |
+| | `captions` | SRT / WebVTT from a clip's transcript, timed to the timeline (drag it onto the timeline for a caption track). |
 | | `metadata` | XMP and project metadata get / set, metadata fields, purge the media cache, content credentials (C2PA). |
 | Whole | `new_project` / `close_project` | Create a project; close one (only with save or discard). |
 | | `import_from` | Sequences from another .prproj, compositions from an After Effects .aep. |

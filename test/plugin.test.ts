@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { loadPlugin } from "./plugin-harness.ts";
 
 /** A project with two videos and a music file imported, and an empty active 1920x1080 sequence. */
-async function setup(opts: { razor?: boolean; ame?: boolean } = {}) {
+async function setup(opts: { razor?: boolean; ame?: boolean; mogrtText?: boolean } = {}) {
   const h = loadPlugin(opts);
   const run = h.plugin.commands;
   const imp = await run.import_media({ paths: ["/media/a.mp4", "/media/b.mp4", "/media/music.wav"] });
@@ -196,12 +196,20 @@ test("audio: effects by display name, volume in dB; video effects refuse audio c
   await rejects(run.apply_effect({ clips: ["A2.1"], effect: "Reverb" }), "NOT_FOUND");
 });
 
-test("mogrt: insert, then its text is a parameter", async () => {
-  const { run } = await setup();
+test("mogrt on Premiere 27: insert, then its text is a parameter", async () => {
+  const { run } = await setup({ mogrtText: true });
   const r = await run.insert_mogrt({ path: "/presets/Basic Title.mogrt", time: 1, video_track: "V2", audio_track: "A1" });
   assert.deepEqual(r.placed, ["V2.1"]);
   const t = await run.set_param({ clip: "V2.1", effect: "Graphic Parameters", param: "Title Text", value: "Hello there" });
   assert.equal(t.param.value, "Hello there");
+});
+
+test("mogrt on Premiere 26.5: insert waits for the Text effect; setting the text says it needs 27", async () => {
+  const { run } = await setup();
+  await run.insert_mogrt({ path: "/presets/Basic Title.mogrt", time: 1, video_track: "V2", audio_track: "A1" });
+  const fx = (await run.get_clip({ clip: "V2.1" })).effects.map((e: any) => e.name);
+  assert.deepEqual(fx, ["Opacity", "Motion", "Vector Motion", "Text"], "the Text effect has loaded when insert_mogrt returns");
+  await rejects(run.set_param({ clip: "V2.1", effect: "Text", param: "Source Text", value: "Hello" }), "UNSUPPORTED", /27/);
 });
 
 test("sequences: from media, size and fps, in/out, work area, playhead, rename, track", async () => {

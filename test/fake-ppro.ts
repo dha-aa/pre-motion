@@ -136,6 +136,8 @@ export interface FakeState {
   transactions: string[];
   razor: boolean;
   nextId: number;
+  /** Premiere 27's MogrtText (graphic text settable); 26.5 has none. */
+  mogrtText: boolean;
   /** The open project's root bin (subclips go next to their clip). */
   root?: Item;
 }
@@ -154,6 +156,8 @@ class Param {
   private readonly state: FakeState;
   readonly displayName: string;
   readonly animatable: boolean;
+  /** A graphic's Source Text before Premiere 27 (seen live, 26.5.2): unreadable and unwritable from a script. */
+  sealedText = false;
   constructor(state: FakeState, displayName: string, value: unknown, animatable: boolean = true) {
     this.state = state;
     this.displayName = displayName;
@@ -167,6 +171,7 @@ class Param {
     return this.animatable;
   }
   async getStartValue() {
+    if (this.sealedText) return null;
     if (this.value instanceof MogrtText) {
       const copy = new MogrtText();
       copy.setText(this.value.getText());
@@ -181,12 +186,14 @@ class Param {
   }
   async getValueAtTime(t: TickTime) {
     if (!t) throw new Error("getValueAtTime needs a time");
+    if (this.sealedText) throw new Error("getValueAtTime is not supported for these value types. Use GetKeyframeAtTime to get a keyframe object at time.");
     if (!this.timeVarying || !this.keyframes.size) return { value: this.value instanceof MogrtText ? this.value.getText() : this.value };
     const keys = [...this.keyframes.keys()].sort((x, y) => x - y);
     const before = keys.filter((k) => k <= t.ticksNumber).pop() ?? keys[0];
     return { value: this.keyframes.get(before) };
   }
   createKeyframe(v: unknown) {
+    if (this.sealedText || (typeof v === "string" && typeof this.value !== "string")) throw new Error("Illegal Parameter type");
     if (typeof this.value === "number" && typeof v !== "number") throw new Error(`createKeyframe: ${this.displayName} takes a number`);
     return { value: { value: this.stored(v) }, position: TickTime.TIME_ZERO, raw: v };
   }
@@ -278,11 +285,18 @@ class Component {
 class Chain {
   private readonly state: FakeState;
   readonly components: Component[];
-  constructor(state: FakeState, components: Component[]) {
+  /** Components still loading (a just-inserted graphic, seen live): they appear after `reads` more reads. */
+  private loading: { components: Component[]; reads: number } | null = null;
+  constructor(state: FakeState, components: Component[], loading?: { components: Component[]; reads: number }) {
     this.state = state;
     this.components = components;
+    this.loading = loading ?? null;
   }
   getComponentCount() {
+    if (this.loading && --this.loading.reads <= 0) {
+      this.components.push(...this.loading.components);
+      this.loading = null;
+    }
     return this.components.length;
   }
   getComponentAtIndex(i: number) {
@@ -1272,10 +1286,20 @@ class SequenceEditor {
   }
   insertMogrtFromPath(path: string, t: TickTime, vi: number, locked = false) {
     if (!locked) guard(this.state, "insertMogrtFromPath");
-    const text = new MogrtText();
-    text.setText("Title");
     const item = new Item(this.state, path.split("/").pop()!, "clip", path, 5, true, false);
-    const ti = new TrackItem(this.state, item.name, t.seconds, t.seconds + 5, 0, item, new Chain(this.state, [...videoComponents(this.state), new Component("Graphic Parameters", "AE.ADBE Capsule", [new Param(this.state, "Title Text", text)])]));
+    let chain: Chain;
+    if (this.state.mogrtText) {
+      const text = new MogrtText();
+      text.setText("Title");
+      chain = new Chain(this.state, [...videoComponents(this.state), new Component("Graphic Parameters", "AE.ADBE Capsule", [new Param(this.state, "Title Text", text)])]);
+    } else {
+      // As seen live (26.5.2): Vector Motion first, the Text effect a moment later; its Source Text is sealed.
+      const source = new Param(this.state, "Source Text", undefined, false);
+      source.sealedText = true;
+      const textFx = new Component("Text", "AE.ADBE Text", [source, new Param(this.state, "Position", [0.5, 0.53])]);
+      chain = new Chain(this.state, [...videoComponents(this.state), new Component("Vector Motion", "AE.ADBE Graphic Group", [new Param(this.state, "Position", [0.5, 0.5])])], { components: [textFx], reads: 12 });
+    }
+    const ti = new TrackItem(this.state, item.name, t.seconds, t.seconds + 5, 0, item, chain);
     const track = this.seq.track("V", vi);
     track.clear(t.seconds, t.seconds + 5);
     track.add(ti);
@@ -1301,8 +1325,8 @@ class SequenceEditor {
 
 // ---------------------------------------------------------------- the module
 
-export function fakePremiere(opts: { razor?: boolean; ame?: boolean } = {}) {
-  const state: FakeState = { locked: false, transactions: [], razor: !!opts.razor, nextId: 100 };
+export function fakePremiere(opts: { razor?: boolean; ame?: boolean; mogrtText?: boolean } = {}) {
+  const state: FakeState = { locked: false, transactions: [], razor: !!opts.razor, nextId: 100, mogrtText: !!opts.mogrtText };
   let project: Project | null = new Project(state, "Test.prproj", "/projects/Test.prproj");
   state.root = project.root;
   const exported: string[] = [];
@@ -1329,7 +1353,8 @@ export function fakePremiere(opts: { razor?: boolean; ame?: boolean } = {}) {
     FrameRate,
     PointF,
     Color,
-    MogrtText,
+    // MogrtText arrived in Premiere 27.0; 26.5 has none.
+    ...(opts.mogrtText ? { MogrtText } : {}),
     AddTransitionOptions,
     OpenProjectOptions: class {
       o: Record<string, boolean> = {};

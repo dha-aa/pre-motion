@@ -15,8 +15,8 @@ export interface PluginInternals {
   version: string;
 }
 
-export function loadPlugin(opts: { home?: string; build?: string; razor?: boolean; ame?: boolean } = {}) {
-  const fake = fakePremiere({ razor: opts.razor, ame: opts.ame });
+export function loadPlugin(opts: { home?: string; build?: string; razor?: boolean; ame?: boolean; mogrtText?: boolean } = {}) {
+  const fake = fakePremiere({ razor: opts.razor, ame: opts.ame, mogrtText: opts.mogrtText });
   const internals = {} as PluginInternals;
   const modules: Record<string, unknown> = {
     premierepro: fake.premierepro,

@@ -1,7 +1,7 @@
 // End to end without Premiere: the built server (dist/index.js) over stdio with a real MCP client, and the
 // real plugin (plugin/js/main.js, in a vm with the fake Premiere) connected to it over a real WebSocket.
 import { strict as assert } from "node:assert";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -10,7 +10,7 @@ import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotoc
 import { loadPlugin } from "./plugin-harness.ts";
 
 const EXPECTED_TOOLS = [
-  "add_marker", "app_settings", "apply_effect", "batch", "close_project", "create_bin", "create_sequence",
+  "add_marker", "app_settings", "apply_effect", "batch", "captions", "close_project", "create_bin", "create_sequence",
   "delete_clips", "detect_scenes", "duplicate_clip", "duplicate_sequence", "edit_item", "edit_keyframes",
   "edit_marker", "edit_media", "encode", "export_sequence", "export_timeline", "find_presets", "get_clip",
   "get_item", "get_project", "get_sequence", "grade", "import_from", "import_media", "insert_mogrt", "list_effects",
@@ -185,6 +185,17 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal((await s.call("measure_frames", { clips: ["A1.1"] })).json.error.code, "BAD_ARGS");
   assert.equal((await s.call("measure_frames", { clips: ["V1.9"] })).json.error.code, "NOT_FOUND");
   assert.ok(!readdirSync(join(tmpdir(), "pre-motion")).some((d) => d.startsWith("measure-")), "measured frames are cleaned up");
+
+  // captions: an SRT from the clip's transcript, at timeline times; the file is checked against the sandbox.
+  const srt = join(allowed, "short.srt");
+  assert.equal((await s.call("captions", { clip: "V1.1", output: srt })).json.error.code, "NOT_FOUND", "no transcript yet");
+  await s.call("transcribe", { action: "transcribe", item_id: a });
+  const cap = await s.call("captions", { clip: "V1.1", output: srt });
+  assert.equal(cap.isError, false, JSON.stringify(cap.json));
+  assert.deepEqual([cap.json.cues, cap.json.first[0].text], [1, "Hello there."]);
+  assert.match(readFileSync(srt, "utf8"), /^1\n00:00:00,500 --> 00:00:02,300\nHello there\.\n$/);
+  assert.equal((await s.call("captions", { clip: "V1.1", output: join(allowed, "x.txt") })).json.error.code, "BAD_ARGS");
+  assert.equal((await s.call("captions", { clip: "V1.1", output: "/etc/x.srt" })).json.error.code, "FORBIDDEN");
 
   const found = await s.call("find_presets", { query: "h264 high", kind: "export" });
   assert.equal(found.json.presets.length, 1);
