@@ -20,7 +20,8 @@ npm run typecheck
   with `SERVER_INSTRUCTIONS`) · `src/review.ts` `review_edit`'s rules (pure; `src/tools/review.ts` gathers the
   data) · `src/image.ts` contact sheets (PNG encode with node:zlib) · `src/craft.ts` the plans behind the editing
   tools (kept ranges, duck keys, moves, reframe, beat cuts; pure) · `src/beats.ts` beat detection (ffmpeg decode,
-  band-normalised spectral flux, tempo, beat tracking).
+  band-normalised spectral flux, tempo, beat tracking) · `src/check.ts` export checks and delivery (ffmpeg;
+  ported from ae-motion).
 - `src/tools/registry.ts` `ToolRegistry.bridged` / `.tool`; every tool's schema and handler are kept by name
   (`schemas`, `runs`) for `batch` and the guide test. `bridged`'s `finish` adds to the plugin's result.
   Tools by group: `project`, `sequence`, `timeline`, `effects` (grade too), `output` (measure_frames: `src/png.ts`
@@ -36,7 +37,8 @@ npm run typecheck
 - Tests: `test/plugin.test.ts` (commands in a vm via `test/plugin-harness.ts`), `e2e.test.ts` (built server over
   stdio + real plugin over WebSocket), `static.test.ts` (versions, strict schemas, every bridged tool has a plugin
   command, refs), `guide.test.ts` (map = tools, examples pass schemas), `review.test.ts` (each rule on synthetic
-  timelines), `batch.test.ts`, `image.test.ts`, `craft.test.ts` (plans; beats within a frame on synthetic tracks).
+  timelines), `batch.test.ts`, `image.test.ts`, `craft.test.ts` (plans; beats within a frame on synthetic tracks),
+  `check.test.ts` (black / frozen / silent / loudness on files made with known faults; delivery at -14 LUFS).
   e2e's "editing crafts" test runs the craft tools on real media made by ffmpeg (skipped without it).
 
 ## Rules
@@ -189,6 +191,10 @@ insert_mogrt, uxp_docs.
   no ArbData type. So that text still can't be set. Templates made in After Effects, whose text is an Essential
   Graphics property, should take MogrtText: not yet tried live (none ships with Premiere).
 - Presets live under the 2027 app folders: find_presets looks in the newest installed Premiere / Media Encoder.
+
+Export checks (0.7, live 27.0.0): a 9 s vertical edit (remove_silence, reframe, duck_music) exported with AME 2027's
+H.264 Match Source preset in about 2 s; Premiere's file measured -18.1 LUFS, the delivery -14.0 (true peak -0.9),
+no black / frozen / silent stretches, length within 0.1 s of the sequence.
 
 ## Still to verify in real Premiere (needs edits)
 

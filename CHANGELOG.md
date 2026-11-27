@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 (2026-11-27)
+
+Every export is checked, and can be delivered ready to post.
+- `export_sequence` (now) checks the file it wrote, the way an editor would scrub it, without images: black,
+  frozen and silent stretches, integrated loudness and true peak, loudness per second, and its length against the
+  sequence (or its in / out). Plain-words issues come first. `check: false` skips it; without ffmpeg it says so.
+- `deliver: true` also writes a ready-to-post H.264 / AAC MP4 (fast start) at `loudness` LUFS (default -14 for
+  social; two-pass loudnorm, true peak -1 dB) next to the export, and the check runs on that.
+- `check_export`: the same check on any file, for Media Encoder jobs (queue, `encode`) once they're written.
+- Ported from ae-motion's after-render check, where it caught failed renders only a person watching would see.
+
 ## 0.6.0 (2026-11-27)
 
 Whole editing jobs in one call each. Built on the server from commands already checked live (place_clip ranges,

@@ -18,7 +18,7 @@ export const EDIT_RULES = [
   "- Cutting: open strong (social: a hook in the first 1-2 s); cut on action or the beat (beat_markers, cut_to_beat); shots at least about 1.5 s, longer with text; vary lengths; trim dead air and pauses (remove_silence); b-roll or a punch-in over jump cuts; mostly hard cuts, transitions only where the scene or time changes, 0.3-0.7 s.",
   "- Framing: fill the frame unless letterboxing is asked (reframe); scale footage at most about 120%; for vertical from landscape, scale to fill the height with the subject centred. Holds never freeze: a slow push (animate push_in, 3-6%) on stills and long shots.",
   "- Text: titles 10-18% of S, captions 4.5-6% of S, 1-2 short lines timed to the speech, high contrast, in the safe area; copy text exactly as given.",
-  "- Sound: dialogue first; music under voice about 12-18 dB lower (duck_music); fade music out at the end; social delivery around -14 LUFS.",
+  "- Sound: dialogue first; music under voice about 12-18 dB lower (duck_music); fade music out at the end; social delivery around -14 LUFS (export_sequence deliver).",
 ].join("\n");
 
 /** Every tool, by area, with what it is for (and what it is not for, where tools are easy to mix up). */
@@ -93,7 +93,8 @@ export const TOOL_MAP: [area: string, rows: [tool: string, use: string][]][] = [
   ["Look and deliver", [
     ["preview_frame", "see frames: several times in one call come back as one tiled image"],
     ["source_monitor", "open, seek or play an item in the Source Monitor"],
-    ["export_sequence", "render the sequence to a file with an .epr preset (now, or queued in Media Encoder)"],
+    ["export_sequence", "render the sequence with an .epr preset (now, or queued in Media Encoder); now checks the file, deliver makes a -14 LUFS MP4"],
+    ["check_export", "scrub a rendered file without images: black, frozen, silent stretches, loudness, length"],
     ["encode", "queue a file or item in Media Encoder"],
     ["export_timeline", "AAF, FCP XML or OTIO for another app"],
     ["watch_events", "Premiere's events (render progress, export done, selection)"],
@@ -217,9 +218,13 @@ const HOWTO = {
   deliver: [
     "- Look: preview_frame, several times in one call (one tiled image; sheet false for separate images):",
     '  preview_frame {"times":[0.5,3,6,9],"width":480}',
-    "- Export only when the user asks. Presets: find_presets kind export (never guess a path). now renders and waits; queue hands it to Media Encoder:",
+    "- Export only when the user asks. Presets: find_presets kind export (never guess a path). now renders and waits, then checks the file (black, frozen, silent stretches, loudness, length); queue hands it to Media Encoder:",
     '  find_presets {"kind":"export","query":"h264 match source"}',
     '  export_sequence {"output":"/absolute/path/final.mp4","preset":"/absolute/path/Match Source - High bitrate.epr"}',
+    "- For posting: deliver adds a ready-to-post H.264 MP4 at the loudness target (-14 LUFS social, -16 podcasts, -23 broadcast) next to the export, and the check runs on it:",
+    '  export_sequence {"output":"/absolute/path/final.mov","preset":"/absolute/path/Match Source - High bitrate.epr","deliver":true}',
+    "- Read the check and fix what it finds in the edit (review_edit, preview_frame at those times), then export again. A queued or encoded file: check_export when it exists.",
+    '  check_export {"path":"/absolute/path/final.mp4","expected":42.5}',
     "- Part of the sequence: set_sequence in / out, then export_sequence range in_out.",
     "- To another app: export_timeline (aaf for Pro Tools / Avid, fcpxml, otio).",
     '  export_timeline {"format":"fcpxml","output":"/absolute/path/cut.xml"}',
@@ -241,7 +246,7 @@ const ABOUT: Record<Exclude<Topic, "tools">, string> = {
   audio: "ducking, beats, levels, fades",
   speech: "transcripts, captions",
   titles: "graphics templates",
-  deliver: "previews and export",
+  deliver: "previews, export, checking and delivering the file",
 };
 
 function toolsText(): string {

@@ -16,12 +16,12 @@ token, mode 0600); the plugin checks that folder every 2 s and connects to every
 Claude sessions can share one Premiere. Commands run one at a time. Every change is made inside
 `project.lockedAccess` and committed with `executeTransaction`: one tool call is one undo step in Premiere.
 
-Status: **0.6.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
+Status: **0.7.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
 Premiere (`npm test`). Run and fixed against real Premiere 26.5.2 and 27.0.0 (quirks in `CLAUDE.md`).
 
 ## Setup
 
-Needs Node 22.18+, ffmpeg (for beat_markers and reframe) and Premiere Pro 26.2+ (26.5 or 27.0 recommended: work area; tested live on 26.5.2 and 27.0.0).
+Needs Node 22.18+, ffmpeg (for beat_markers, reframe and checking exports) and Premiere Pro 26.2+ (26.5 or 27.0 recommended: work area; tested live on 26.5.2 and 27.0.0).
 
 ```bash
 npm install
@@ -100,7 +100,8 @@ with the new ids. Times are seconds on the timeline (snapped to frames).
 | | `watch_events` | Listen for project, selection, sequence, render, import / export events for some seconds. |
 | Output | `preview_frame` | PNG frames at up to 9 times, to check the edit; several times come back as one tiled image. |
 | | `measure_frames` | Scope numbers per clip or time (exposure, white balance, saturation, clipping), and what matches a reference clip. |
-| | `export_sequence` | Render with an .epr preset now (waits for the file) or queue it in Media Encoder. |
+| | `export_sequence` | Render with an .epr preset now (waits for the file, then checks it) or queue it in Media Encoder; `deliver` adds a ready-to-post MP4 at a loudness target (-14 LUFS). |
+| | `check_export` | Scrub a rendered file without images: black, frozen and silent stretches, loudness and true peak, length. |
 | | `review_edit` | Critique of the cut without rendering: black gaps, sub-frame seams, flash frames, rhythm, jump cuts, transitions, scale, frozen stills, music ducking and fades, levels; each issue with a fix. |
 | Other | `guide` | Which tool does each job, and how-tos per area (cutting, motion, colour, audio, speech, titles, delivery) with example calls checked against the real schemas. No Premiere needed. |
 | | `batch` | Several calls in one request, all checked before any runs; `as` names a step for `"$name.items.0.id"`, `defaults` shares arguments. |
@@ -119,6 +120,7 @@ Errors are `{error:{code,message,hint}}` with `code` one of `NOT_FOUND`, `BAD_AR
 | `PRE_MOTION_TIMEOUT_MS` | 60000 | One command's time limit. |
 | `PRE_MOTION_EXPORT_TIMEOUT_MS` | 1800000 | An export's time limit. |
 | `PRE_MOTION_PRESET_DIRS` | The newest installed Premiere's and Media Encoder's preset folders, `~/Documents/Adobe` | Where `find_presets` looks. |
+| `PRE_MOTION_FFMPEG` / `PRE_MOTION_FFPROBE` | found on `PATH` (and Homebrew's folders for ffmpeg) | ffmpeg for beats, export checks and delivery; ffprobe for reframe. |
 | `PRE_MOTION_BRIDGE_DIR` | `~/.pre-motion/bridges` | Must match the plugin's (it reads the default). |
 
 ## Development

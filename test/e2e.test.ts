@@ -12,7 +12,7 @@ import { decodePng } from "../src/png.ts";
 import { loadPlugin } from "./plugin-harness.ts";
 
 const EXPECTED_TOOLS = [
-  "add_marker", "animate", "app_settings", "apply_effect", "batch", "beat_markers", "captions", "close_project", "create_bin", "create_sequence",
+  "add_marker", "animate", "app_settings", "apply_effect", "batch", "beat_markers", "captions", "check_export", "close_project", "create_bin", "create_sequence",
   "cut_to_beat", "delete_clips", "detect_scenes", "duck_music", "duplicate_clip", "duplicate_sequence", "edit_item", "edit_keyframes",
   "edit_marker", "edit_media", "encode", "export_sequence", "export_timeline", "find_presets", "get_clip",
   "get_item", "get_project", "get_sequence", "grade", "guide", "import_from", "import_media", "insert_mogrt", "list_effects",
@@ -20,6 +20,16 @@ const EXPECTED_TOOLS = [
   "remove_silence", "review_edit", "run_script", "save_project", "selection", "set_clip", "set_param", "set_sequence", "set_track", "source_monitor",
   "split_clip", "subsequence", "transcribe", "transition", "uxp_docs", "watch_events",
 ];
+
+const hasFfmpeg = (() => {
+  try {
+    execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
+    execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 const root = mkdtempSync(join(tmpdir(), "prm-e2e-"));
 const home = join(root, "home");
@@ -242,6 +252,11 @@ test("an edit from import to preview and export, through the real bridge", async
   const exp = await s.call("export_sequence", { output: out, preset: found.json.presets[0].path });
   assert.equal(exp.isError, false, JSON.stringify(exp.json));
   assert.equal(exp.json.bytes, 1024);
+  // the fake writes 1 KB of nothing: the check after the export says it isn't media (or is skipped without ffmpeg)
+  if (hasFfmpeg) assert.match(exp.json.check.issues[0], /no video or audio stream/);
+  else assert.match(exp.json.check.skipped, /ffmpeg not found/);
+  const noCheck = await s.call("export_sequence", { output: out, preset: found.json.presets[0].path, check: false });
+  assert.equal(noCheck.json.check, undefined);
 
   // The sandbox: paths outside the allowed folders, and relative paths, never reach Premiere.
   const code = async (tool: string, args: Record<string, unknown>) => (await s.call(tool, args)).json.error?.code;
@@ -273,15 +288,6 @@ test("run_script when enabled; an outdated plugin build is reported", async () =
   await s.close();
 });
 
-const hasFfmpeg = (() => {
-  try {
-    execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
-    execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-})();
 
 test("editing crafts: reframe, animate, duck_music, remove_silence, beat_markers, cut_to_beat", { skip: !hasFfmpeg && "needs ffmpeg" }, async () => {
   const s = await startServer();
@@ -364,5 +370,14 @@ test("editing crafts: reframe, animate, duck_music, remove_silence, beat_markers
     assert.ok(Math.abs(c.start - want.start) <= 1 / 30 + 0.001 && Math.abs(c.end - (want.start + want.length)) <= 1 / 30 + 0.001, `${c.id} at ${c.start}-${c.end}`);
   }
   assert.equal(after[1].start, after[0].end, "back to back, no seam");
+
+  // check_export: a real file, its length against what was expected
+  const ck = await s.call("check_export", { path: take, expected: 10 });
+  assert.equal(ck.isError, false, JSON.stringify(ck.json));
+  assert.deepEqual([ck.json.duration, ck.json.video, ck.json.audio], [10, true, true]);
+  assert.ok(ck.json.loudness_lufs < -10 && ck.json.loudness_lufs > -30, String(ck.json.loudness_lufs));
+  assert.match((await s.call("check_export", { path: take, expected: 14 })).json.issues[0], /cut short/);
+  assert.equal((await s.call("check_export", { path: join(allowed, "nope.mp4") })).json.error.code, "NOT_FOUND");
+  assert.equal((await s.call("check_export", { path: "/etc/hosts" })).json.error.code, "FORBIDDEN");
   await s.close();
 });

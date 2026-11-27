@@ -22,7 +22,7 @@ Ids: sequences and project items have string ids. Clips are "V1.2" = track V1, 2
 Units: seconds on the sequence timeline (snapped to frames), source in/out in seconds from the media start, colours [r,g,b] 0-1, Motion Position [x,y] normalised to the frame, Scale %, Opacity 0-100, Volume dB.
 Each change is one undo step in Premiere. Make independent calls together; put dependent steps in one batch (name a step with as, then "$name.items.0.id" uses its result).
 ${EDIT_RULES}
-Before finishing: review_edit and fix every warning, then preview_frame at 6-9 times in one call (one tiled image): framing, text, nothing black or frozen.
+Before finishing: review_edit and fix every warning, then preview_frame at 6-9 times in one call (one tiled image): framing, text, nothing black or frozen. After an export, read its check and fix what it finds.
 Errors are {error:{code,message,hint}}: follow the hint. run_script is a last resort when no tool covers it.`;
 
 export function createServer(bridge: Bridge): { server: McpServer; tools: string[]; registry: ToolRegistry } {

@@ -7,6 +7,7 @@ import * as z from "zod/v4";
 import { ALLOWED_DIRS, EXPORT_TIMEOUT_MS, TEMP_DIR } from "../config.ts";
 import { ToolError } from "../errors.ts";
 import { assertAllowed } from "../sandbox.ts";
+import { checkMedia, deliver, findFfmpeg } from "../check.ts";
 import { contactSheet, encodePng, grid } from "../image.ts";
 import { decodePng, type Pixels } from "../png.ts";
 import { measure, toMatch } from "../scopes.ts";
@@ -161,7 +162,7 @@ export function registerOutputTools(r: ToolRegistry): void {
     {
       title: "Export sequence",
       description:
-        "Renders a sequence to a file with an export preset (.epr, find_presets kind export: e.g. H264 Match Source). now: Premiere renders it and the call waits; queue: sends it to Media Encoder's queue and returns (start_queue starts encoding).",
+        "Renders a sequence to a file with an export preset (.epr, find_presets kind export: e.g. H264 Match Source). now: Premiere renders it and the call waits, then the file is checked (ffmpeg): black, frozen or silent stretches, loudness, length against the sequence. deliver also writes a ready-to-post H.264 MP4 at loudness LUFS (-14 for social) next to it. queue: sends it to Media Encoder's queue and returns (start_queue starts encoding; check_export the file when it's done).",
       destructive: false,
     },
     z.strictObject({
@@ -172,14 +173,66 @@ export function registerOutputTools(r: ToolRegistry): void {
       range: z.enum(["all", "in_out"]).default("all").describe("in_out: between the sequence's in and out points"),
       start_queue: z.boolean().default(false).describe("With queue: start Media Encoder's queue too"),
       xmp: z.enum(["embedded", "sidecar", "both", "none"]).optional().describe("Write XMP metadata into the file and/or a sidecar"),
+      check: z.boolean().default(true).describe("now: check the file after (needs ffmpeg; skipped without it)"),
+      deliver: z.boolean().default(false).describe("now: also write a ready-to-post MP4 at loudness (needs ffmpeg)"),
+      deliver_to: z.string().min(1).optional().describe("Where the delivery MP4 goes (default: next to output, -social.mp4)"),
+      loudness: z.number().min(-30).max(-8).default(-14).describe("Delivery loudness, LUFS (-14 social, -16 podcasts, -23 broadcast)"),
     }),
     async (a, signal) => {
-      const args = { ...a, output: assertAllowed(a.output, ALLOWED_DIRS), preset: assertAllowed(a.preset, ALLOWED_DIRS) };
+      const { check, deliver: wantDeliver, deliver_to, loudness, ...rest } = a;
+      const args = { ...rest, output: assertAllowed(a.output, ALLOWED_DIRS), preset: assertAllowed(a.preset, ALLOWED_DIRS) };
+      const ff = a.mode === "now" && (check || wantDeliver) ? findFfmpeg() : null;
+      if (wantDeliver && a.mode === "now" && !ff) throw new ToolError("UNSUPPORTED", "deliver needs ffmpeg, which was not found.", "Install it (brew install ffmpeg), or set PRE_MOTION_FFMPEG to its path.");
+      const deliverTo = wantDeliver ? assertAllowed(deliver_to ?? args.output.replace(/(\.[^./\\]+)?$/, "-social.mp4"), ALLOWED_DIRS) : undefined;
+      if (deliverTo && deliverTo === args.output) throw new ToolError("BAD_ARGS", "deliver_to is the export itself.", "Pass another path.");
+      // how long the file should run, for the length check
+      let expected: number | undefined;
+      if (a.mode === "now" && check && ff) {
+        const seq = (await r.call("get_sequence", { sequence_id: a.sequence_id, tracks: [] }, signal)) as { duration: number; in_out?: [number, number] };
+        expected = a.range === "in_out" && seq.in_out ? seq.in_out[1] - seq.in_out[0] : seq.duration;
+      }
       const res = (await r.call("export_sequence", args, signal, EXPORT_TIMEOUT_MS)) as Record<string, unknown>;
       if (a.mode === "queue") return res;
       // Premiere may render in the background after the call returns: the file is done when it stops growing.
       const bytes = await waitForFile(args.output, EXPORT_TIMEOUT_MS, 3_000, signal);
-      return { ...res, bytes };
+      const out: Record<string, unknown> = { ...res, bytes };
+      if (!ff) {
+        if (check) out.check = { skipped: "ffmpeg not found: install it (brew install ffmpeg) or set PRE_MOTION_FFMPEG to check exports" };
+        return out;
+      }
+      if (deliverTo) {
+        const d = await deliver(ff, args.output, deliverTo, loudness, signal);
+        if (!d.ok) throw new ToolError("PR_ERROR", `The export is written (${args.output}), but encoding the delivery MP4 failed: ${d.message ?? "ffmpeg error"}.`, "Check the export plays; try deliver again with another deliver_to.");
+        out.delivered = { path: deliverTo, loudness };
+      }
+      if (check) out.check = await checkMedia(ff, deliverTo ?? args.output, expected, signal);
+      return out;
+    },
+  );
+
+  r.tool(
+    "check_export",
+    {
+      title: "Check export",
+      description:
+        "Checks a rendered file (an export, a Media Encoder job, any video or audio) the way an editor would scrub it, without images: black, frozen and silent stretches, integrated loudness and true peak, loudness per second, and its length against expected. Plain-words issues first. Needs ffmpeg.",
+      readOnly: true,
+      idempotent: true,
+    },
+    z.strictObject({
+      path: z.string().min(1).describe("Absolute path of the file"),
+      expected: z.number().min(0).optional().describe("How long it should run, s (e.g. the sequence's duration)"),
+    }),
+    async (a, signal) => {
+      const path = assertAllowed(a.path, ALLOWED_DIRS);
+      const ff = findFfmpeg();
+      if (!ff) throw new ToolError("UNSUPPORTED", "check_export needs ffmpeg, which was not found.", "Install it (brew install ffmpeg), or set PRE_MOTION_FFMPEG to its path.");
+      try {
+        statSync(path);
+      } catch {
+        throw new ToolError("NOT_FOUND", `No file at ${path}.`, "A queued encode writes it when Media Encoder finishes: watch_events start / read, or check again later.");
+      }
+      return { path, ...(await checkMedia(ff, path, a.expected, signal)) };
     },
   );
 }
