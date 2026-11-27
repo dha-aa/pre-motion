@@ -1,6 +1,6 @@
 // Registers tools with one result and error format: compact JSON text, {error:{code,message,hint}} on failure,
-// every MCP annotation set, oversized results replaced by an error. Bridged tools are also kept by name so
-// batch can run them as steps.
+// every MCP annotation set, oversized results replaced by an error. Every tool's schema and handler are also kept
+// by name, so batch can run them as steps and the guide's examples can be checked.
 import type { McpServer } from "@modelcontextprotocol/server";
 import type * as z from "zod/v4";
 import type { Bridge } from "../bridge.ts";
@@ -19,6 +19,14 @@ export class WithImages {
   constructor(value: unknown, images: Image[]) {
     this.value = value;
     this.images = images;
+  }
+}
+
+/** A result sent as plain text, not JSON (the guide: JSON-encoding its JSON examples would escape every quote). */
+export class PlainText {
+  readonly text: string;
+  constructor(text: string) {
+    this.text = text;
   }
 }
 
@@ -44,17 +52,12 @@ interface Result {
   [k: string]: unknown;
 }
 
-/** A bridged tool as batch runs it: validate, prepare, send. */
-export interface Step {
-  schema: z.ZodObject;
-  run: (args: unknown, signal?: AbortSignal) => Promise<unknown>;
-}
-
 export function errorResult(e: unknown): Result {
   return { content: [{ type: "text", text: JSON.stringify({ error: toErrorBody(e) }) }], isError: true };
 }
 
 export function okResult(out: unknown, hint: string, readOnly: boolean): Result {
+  if (out instanceof PlainText) return { content: [{ type: "text", text: out.text }] };
   const value = out instanceof WithImages ? out.value : out;
   let text = value === undefined ? "{}" : JSON.stringify(value);
   if (text.length > CHARACTER_LIMIT) {
@@ -69,7 +72,10 @@ export function okResult(out: unknown, hint: string, readOnly: boolean): Result 
 
 export class ToolRegistry {
   readonly names: string[] = [];
-  readonly steps = new Map<string, Step>();
+  /** Every tool's input schema, by name (the guide's examples are checked against them). */
+  readonly schemas = new Map<string, z.ZodObject>();
+  /** Every tool's handler, by name, taking parsed arguments (batch runs its steps through these). */
+  readonly runs = new Map<string, (args: unknown, signal?: AbortSignal) => Promise<unknown>>();
   private readonly server: McpServer;
   private readonly bridge: Bridge;
 
@@ -81,6 +87,8 @@ export class ToolRegistry {
   /** A tool with server-side logic. */
   tool<S extends z.ZodObject>(name: string, meta: ToolMeta, schema: S, run: (args: z.infer<S>, signal: AbortSignal) => Promise<unknown>): void {
     this.names.push(name);
+    this.schemas.set(name, schema);
+    this.runs.set(name, (args, signal) => run(args as z.infer<S>, signal ?? new AbortController().signal));
     const readOnly = meta.readOnly === true;
     this.server.registerTool(
       name,
@@ -113,15 +121,18 @@ export class ToolRegistry {
     return r;
   }
 
-  /** A tool that forwards its (prepared) arguments to the plugin command of the same name. */
+  /**
+   * A tool that forwards its (prepared) arguments to the plugin command of the same name; finish can add to the
+   * plugin's result (it runs in batch steps too).
+   */
   bridged<S extends z.ZodObject>(
     name: string,
     meta: ToolMeta,
     schema: S,
     prepare: (args: z.infer<S>) => unknown | Promise<unknown> = (a) => a,
+    finish: (result: unknown) => unknown = (x) => x,
   ): void {
-    const send = async (args: z.infer<S>, signal?: AbortSignal) => this.bridge.call(name, await prepare(args), { signal, timeoutMs: meta.timeoutMs });
-    this.steps.set(name, { schema, run: (args, signal) => send(args as z.infer<S>, signal) });
+    const send = async (args: z.infer<S>, signal?: AbortSignal) => finish(await this.bridge.call(name, await prepare(args), { signal, timeoutMs: meta.timeoutMs }));
     this.tool(name, meta, schema, send);
   }
 

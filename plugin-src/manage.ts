@@ -47,14 +47,14 @@ async function newSequenceSince(p: Project, before: Set<string>): Promise<Sequen
 async function renameSequence(p: Project, seq: Sequence, name: string | undefined): Promise<void> {
   if (!name) return;
   const item = await seq.getProjectItem();
-  commit(p, "rename sequence", () => [item.createSetNameAction(name)]);
+  await commit(p, "rename sequence", () => [item.createSetNameAction(name)]);
 }
 
 commands.duplicate_sequence = async (a) => {
   const p = await activeProject();
   const seq = await findSequence(p, a.sequence_id);
   const before = new Set((await p.getSequences()).map((s) => s.guid.toString()));
-  commit(p, "duplicate sequence", () => [seq.createCloneAction()]);
+  await commit(p, "duplicate sequence", () => [seq.createCloneAction()]);
   const copy = await newSequenceSince(p, before);
   await renameSequence(p, copy, a.name);
   return sequenceSummary(await findSequence(p, copy.guid.toString()));
@@ -65,12 +65,12 @@ commands.subsequence = async (a) => {
   const seq = await findSequence(p, a.sequence_id);
   const rate = await frameRate(seq);
   const was = [await seq.getInPoint(), await seq.getOutPoint()];
-  commit(p, "subsequence range", () => [seq.createSetInPointAction(tickAt(a.from, rate)), seq.createSetOutPointAction(tickAt(a.to, rate))]);
+  await commit(p, "subsequence range", () => [seq.createSetInPointAction(tickAt(a.from, rate)), seq.createSetOutPointAction(tickAt(a.to, rate))]);
   const fresh = await findSequence(p, seq.guid.toString());
   const made = await fresh.createSubsequence(a.all_tracks !== false);
   // The range was only for this: the sequence gets its own in/out back (createSubsequence uses them, seen live).
   const back = await findSequence(p, seq.guid.toString());
-  commit(p, "restore in/out", () => [back.createSetInPointAction(was[0]), back.createSetOutPointAction(was[1])]);
+  await commit(p, "restore in/out", () => [back.createSetInPointAction(was[0]), back.createSetOutPointAction(was[1])]);
   if (!made) fail("PR_ERROR", "Premiere did not make the subsequence.");
   await renameSequence(p, made, a.name);
   return sequenceSummary(await findSequence(p, made.guid.toString()));
@@ -205,7 +205,7 @@ commands.properties = async (a) => {
   const flag = constant("PropertyType", a.persistent === false ? "NON_PERSISTENT" : "PERSISTENT");
   if (a.set || a.clear) {
     const pr = await props();
-    commit(p, "properties", () => [
+    await commit(p, "properties", () => [
       ...Object.entries(a.set ?? {}).map(([k, v]) => pr.createSetValueAction(k, v as string | number | boolean, flag)),
       ...(a.clear ?? []).map((k: string) => pr.createClearValueAction(k)),
     ]);
@@ -230,13 +230,13 @@ commands.app_settings = async (a) => {
   if (a.scratch_disks) {
     const sd = await PS.getScratchDiskSettings(p);
     for (const [k, v] of Object.entries(a.scratch_disks)) sd.setScratchDiskPath(constant("ScratchDiskFolderType", SCRATCH[k]), constant("ScratchDiskFolder", String(v).toUpperCase()));
-    commit(p, "scratch disks", () => [PS.createSetScratchDiskSettingsAction(p, sd)]);
+    await commit(p, "scratch disks", () => [PS.createSetScratchDiskSettingsAction(p, sd)]);
   }
   if (a.pause_growing !== undefined && !(await p.pauseGrowing(a.pause_growing))) fail("PR_ERROR", "Premiere did not change growing-media refresh.");
   if (a.ingest !== undefined) {
     const ing = await PS.getIngestSettings(p);
     await ing.setIngestEnabled(a.ingest);
-    commit(p, "ingest", () => [PS.createSetIngestSettingsAction(p, ing)]);
+    await commit(p, "ingest", () => [PS.createSetIngestSettingsAction(p, ing)]);
   }
   const preferences: Record<string, string> = {};
   for (const [k, key] of Object.entries(PREFS)) preferences[k] = ppro.AppPreference.getValue(constant("PreferenceKey", key));

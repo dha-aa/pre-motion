@@ -59,7 +59,7 @@ commands.create_bin = async (a) => {
   const p = await activeProject();
   const parent = await findBin(p, a.parent_id);
   const before = new Set((await parent.getItems()).map((i) => i.getId()));
-  commit(p, a.query ? "create search bin" : "create bin", () => [a.query ? parent.createSmartBinAction(a.name, a.query) : parent.createBinAction(a.name, true)]);
+  await commit(p, a.query ? "create search bin" : "create bin", () => [a.query ? parent.createSmartBinAction(a.name, a.query) : parent.createBinAction(a.name, true)]);
   const bin = (await parent.getItems()).find((i) => !before.has(i.getId()));
   if (!bin) fail("PR_ERROR", "Premiere did not create the bin.");
   return itemInfo(bin, "bin");
@@ -81,7 +81,7 @@ commands.edit_item = async (a) => {
     if (f.kind === "sequence") {
       if (!(await p.deleteSequence(await sequenceOfItem(p, a.item_id)))) fail("PR_ERROR", `Premiere did not delete sequence ${f.item.name}.`);
     } else {
-      commit(p, "delete item", () => [f.parent.createRemoveItemAction(f.item)]);
+      await commit(p, "delete item", () => [f.parent.createRemoveItemAction(f.item)]);
     }
     return { deleted: { id: a.item_id, name: f.item.name, kind: f.kind } };
   }
@@ -90,7 +90,7 @@ commands.edit_item = async (a) => {
     if (a.move_to === a.item_id) fail("BAD_ARGS", "An item can't be moved into itself.");
     target = await findBin(p, a.move_to);
   }
-  commit(p, "edit item", () => {
+  await commit(p, "edit item", () => {
     const actions: Action[] = [];
     if (a.name !== undefined) actions.push(f.item.createSetNameAction(a.name));
     if (a.label !== undefined) actions.push(f.item.createSetColorLabelAction(constant("ProjectItemColorLabel", a.label)));

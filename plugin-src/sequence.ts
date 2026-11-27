@@ -55,7 +55,7 @@ async function applySize(p: Project, seq: Sequence, a: Args): Promise<void> {
     await st.setVideoFrameRect(rect);
   }
   if (a.fps !== undefined) st.setVideoFrameRate(ppro.FrameRate.createWithValue(a.fps));
-  commit(p, "sequence settings", () => [seq.createSetSettingsAction(st)]);
+  await commit(p, "sequence settings", () => [seq.createSetSettingsAction(st)]);
 }
 
 async function activate(p: Project, seq: Sequence): Promise<void> {
@@ -157,7 +157,7 @@ commands.set_sequence = async (a) => {
   if (a.activate) await activate(p, seq);
   await applySize(p, seq, a);
   const item = a.name !== undefined ? await seq.getProjectItem() : null;
-  commit(p, "set sequence", () => {
+  await commit(p, "set sequence", () => {
     const actions: Action[] = [];
     if (item) actions.push(item.createSetNameAction(a.name));
     if (a.in !== undefined) actions.push(seq.createSetInPointAction(tickAt(a.in, rate)));
@@ -171,7 +171,7 @@ commands.set_sequence = async (a) => {
   if (a.playhead !== undefined && !(await seq.setPlayerPosition(tickAt(a.playhead, rate)))) fail("PR_ERROR", "Premiere did not move the playhead.");
   if (a.zero_point !== undefined) {
     const fresh = await findSequence(p, seq.guid.toString());
-    commit(p, "zero point", () => [fresh.createSetZeroPointAction(tickAt(a.zero_point, rate))]);
+    await commit(p, "zero point", () => [fresh.createSetZeroPointAction(tickAt(a.zero_point, rate))]);
   }
   if (a.close) {
     if (typeof p.closeSequence !== "function") fail("UNSUPPORTED", "Closing a sequence needs Premiere 26.2 or later.");
@@ -192,7 +192,7 @@ commands.set_track = async (a) => {
   const track = await getTrack(seq, t);
   if (a.name !== undefined) {
     if (typeof track.createSetNameAction !== "function") fail("UNSUPPORTED", "Renaming tracks needs Premiere 26.3 or later.");
-    commit(p, "rename track", () => [track.createSetNameAction(a.name)]);
+    await commit(p, "rename track", () => [track.createSetNameAction(a.name)]);
   }
   if (a.mute !== undefined && !(await track.setMute(a.mute))) fail("PR_ERROR", `Premiere did not ${a.mute ? "mute" : "unmute"} ${trackName(t)}.`);
   const now = await getTrack(seq, t);
@@ -254,14 +254,14 @@ commands.add_marker = async (a) => {
   const { owner, markers } = await markersOf(p, a);
   const before = new Set(markers.getMarkers().map(markerKey));
   const type = markerType(a.type ?? "comment");
-  commit(p, "add marker", () => [markers.createAddMarkerAction(a.name ?? "", type, tickAt(a.time), tickAt(a.duration ?? 0), a.comment ?? "")]);
+  await commit(p, "add marker", () => [markers.createAddMarkerAction(a.name ?? "", type, tickAt(a.time), tickAt(a.duration ?? 0), a.comment ?? "")]);
   const now = await ppro.Markers.getMarkers(owner);
   const added = sortedMarkers(now).find((m) => !before.has(markerKey(m)));
   if (!added) fail("PR_ERROR", "Premiere did not add the marker.");
   if (!a.color) return markerInfo(added, sortedMarkers(now).indexOf(added));
   // A marker changed by a transaction is no longer valid (seen live): find it again by its key.
   const key = markerKey(added);
-  commit(p, "marker colour", () => [added.createSetColorByIndexAction(constant("MarkerColor", a.color))]);
+  await commit(p, "marker colour", () => [added.createSetColorByIndexAction(constant("MarkerColor", a.color))]);
   const list = sortedMarkers(await ppro.Markers.getMarkers(owner));
   const same = list.find((m) => markerKey(m) === key);
   return same ? markerInfo(same, list.indexOf(same)) : { markers: list.map(markerInfo) };
@@ -275,12 +275,12 @@ commands.edit_marker = async (a) => {
   if (!m) fail("NOT_FOUND", `No marker ${a.marker} (there are ${list.length}).`, "get_sequence lists the markers with their index and guid.");
   if (a.delete) {
     const gone = markerInfo(m, list.indexOf(m));
-    commit(p, "delete marker", () => [markers.createRemoveMarkerAction(m)]);
+    await commit(p, "delete marker", () => [markers.createRemoveMarkerAction(m)]);
     return { deleted: gone };
   }
   const key = markerKey(m);
   const name: string = a.name ?? m.getName();
-  commit(p, "edit marker", () => {
+  await commit(p, "edit marker", () => {
     const actions: Action[] = [];
     if (a.name !== undefined) actions.push(m.createSetNameAction(a.name));
     if (a.comment !== undefined) actions.push(m.createSetCommentsAction(a.comment));

@@ -6,6 +6,7 @@ import { ALLOWED_DIRS, PRESET_DIRS } from "../config.ts";
 import { assertAllowed } from "../sandbox.ts";
 import type { ToolRegistry } from "./registry.ts";
 import { itemId, LABELS } from "./schemas.ts";
+import { guideState } from "../guide.ts";
 
 const projectPath = z.string().min(1).describe("Absolute path of a .prproj file");
 
@@ -74,6 +75,9 @@ export function registerProjectTools(r: ToolRegistry): void {
       max_items: z.number().int().min(1).max(2000).default(200).describe("Stop listing items after this many (the rest are counted)"),
       media_path: z.string().min(1).optional().describe("Find the items whose media path contains this text instead"),
     }),
+    (a) => a,
+    // Until the model has read the guide, point it there (Claude Code shows only tool names until one is loaded).
+    (res) => (guideState.read || !res || typeof res !== "object" ? res : { ...res, guide: "Call guide first: which tool does each job, with checked examples (no Premiere needed)." }),
   );
 
   r.bridged(

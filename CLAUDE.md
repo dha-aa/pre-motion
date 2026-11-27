@@ -16,9 +16,13 @@ npm run typecheck
   `src/errors.ts` `ToolError` · `src/bridge.ts` `WsBridge` (listens, writes the bridge file, pending map, timeouts
   send `cancel`, warns when the plugin build differs from `plugin/js/build.json`) · `src/sandbox.ts` path checks ·
   `src/slim.ts` (slimmed tools/list, SDK validation errors -> BAD_ARGS) · `src/docs.ts` (UXP docs cache/search).
-- `src/tools/registry.ts` `ToolRegistry.bridged` / `.tool`; bridged tools are also kept in `steps` for `batch`.
+- `src/guide.ts` what the `guide` tool serves (`TOOL_MAP`, how-to topics with example calls, `EDIT_RULES`, shared
+  with `SERVER_INSTRUCTIONS`) · `src/review.ts` `review_edit`'s rules (pure; `src/tools/review.ts` gathers the
+  data) · `src/image.ts` contact sheets (PNG encode with node:zlib).
+- `src/tools/registry.ts` `ToolRegistry.bridged` / `.tool`; every tool's schema and handler are kept by name
+  (`schemas`, `runs`) for `batch` and the guide test. `bridged`'s `finish` adds to the plugin's result.
   Tools by group: `project`, `sequence`, `timeline`, `effects` (grade too), `output` (measure_frames: `src/png.ts`
-  decodes, `src/scopes.ts` measures), `meta` (batch, run_script, uxp_docs);
+  decodes, `src/scopes.ts` measures), `review` (review_edit), `meta` (guide, batch, run_script, uxp_docs);
   shared schemas in `schemas.ts`. MCP SDK **v2** (`@modelcontextprotocol/server`, `zod/v4`); every schema is a
   `z.strictObject` (static test).
 - `plugin-src/*.ts` the plugin: script files with no imports, compiled to `build/plugin/` and joined in `MODULES`
@@ -27,12 +31,14 @@ npm run typecheck
   Premiere) through `env.d.ts`; `test/fake-ppro.ts` fakes the calls the plugin makes.
 - Tests: `test/plugin.test.ts` (commands in a vm via `test/plugin-harness.ts`), `e2e.test.ts` (built server over
   stdio + real plugin over WebSocket), `static.test.ts` (versions, strict schemas, every bridged tool has a plugin
-  command, refs).
+  command, refs), `guide.test.ts` (map = tools, examples pass schemas), `review.test.ts` (each rule on synthetic
+  timelines), `batch.test.ts`, `image.test.ts`.
 
 ## Rules
 
-- Adding a tool: a schema in `src/tools/`, a command of the same name in `plugin-src/`, tests, `EXPECTED_TOOLS` in
-  `test/e2e.test.ts`, the README table and a CHANGELOG line.
+- Adding a tool: a schema in `src/tools/`, a command of the same name in `plugin-src/` (bridged tools), tests,
+  `EXPECTED_TOOLS` in `test/e2e.test.ts`, a row in `TOOL_MAP` (`src/guide.ts`; test/guide.test.ts fails without
+  it), the README table and a CHANGELOG line. Example calls in the guide are checked against the schemas.
 - Every change goes through `commit(p, name, () => actions)` (core.ts): actions are created inside
   `project.lockedAccess` (required since 26.3; the fake throws otherwise) and committed as one undo step. Reads stay
   outside. Only `delete_clips` and `insert_mogrt` call `lockedAccess` themselves (callback-scoped selection, no
@@ -145,6 +151,24 @@ Not yet run live: insert_mogrt from a real library, watch_events start / read wi
 - insertMogrtFromPath returns before the graphic loads: Vector Motion first (briefly without parameters), the
   Text effect about a second later. `insert_mogrt` waits for it (`graphicsLoaded`, timeline.ts).
 
+## Premiere 27.0 (live, 27.0.0)
+
+Everything above was found on 26.5.2. Checked again on 27.0.0: connect, new project, import (a still's media
+duration reads 43200 s; its clip 5 s), create_sequence, place_clip with ranges, set_clip, set_param (values and
+keyframes, Volume on a mono file is "Internal Volume Mono"), batch, review_edit, preview_frame, find_presets,
+insert_mogrt, uxp_docs.
+- Right after a transaction, a freshly looked-up parameter can still be "no longer valid" when the next commit
+  builds its actions (set_param's keyframes landed, its interpolation commit failed). `commit` builds the actions
+  again a moment later: they throw before executeTransaction, so nothing was applied (the fake: `settling`).
+- `MogrtText` exists (getText / setText, font, size, faux styles, caps): `new ppro.MogrtText()`, setText, then
+  `createKeyframe(it)` (Adobe's reference). But a Premiere text layer's Source Text (every .mogrt shipped with
+  Premiere, Type tool titles) still has no value (getStartValue null, getValueAtTime throws "not supported for
+  Color, MogrtText, or MogrtComment") and createKeyframe(MogrtText) throws "an ArbData value is required"; ppro has
+  no ArbData type. So that text still can't be set. Templates made in After Effects, whose text is an Essential
+  Graphics property, should take MogrtText: not yet tried live (none ships with Premiere).
+- Presets live under the 2027 app folders: find_presets looks in the newest installed Premiere / Media Encoder.
+
 ## Still to verify in real Premiere (needs edits)
 
 - Keyframe times on clips with speed != 1. Marker edits after the invalidation fix.
+- An After Effects-authored .mogrt's text through MogrtText (27.0).

@@ -2,7 +2,7 @@
 // The plugin is several script files (no imports) joined in order by scripts/build-plugin.ts into
 // plugin/js/main.js; test/plugin-harness.ts runs that same file in a vm with a fake Premiere.
 
-const PLUGIN_VERSION = "0.4.0";
+const PLUGIN_VERSION = "0.5.0";
 const SCAN_MS = 2000;
 const RETRY_MS = 10000;
 
@@ -69,27 +69,42 @@ function tickAt(s: number, rate?: FrameRate): TickTime {
 }
 
 /** Makes actions under the project lock (required since 26.3) and commits them as one undo step. make() may
- * return no actions: nothing to do. */
-function commit(p: Project, name: string, make: () => Action[]): void {
-  let ok = false;
-  let empty = false;
-  let error: { e: unknown } | null = null;
-  p.lockedAccess(() => {
-    try {
-      const actions = make();
-      if (!actions.length) {
-        empty = true;
-        return;
+ * return no actions: nothing to do. Right after a transaction Premiere briefly says objects are "no longer valid",
+ * even freshly looked-up ones (seen live, 27.0: a parameter between two commits of set_param). That throws while
+ * make() builds the actions, before executeTransaction, so nothing was applied and they are built again a moment
+ * later. An error from the transaction itself is never retried. */
+async function commit(p: Project, name: string, make: () => Action[]): Promise<void> {
+  for (let i = 0; ; i++) {
+    let ok = false;
+    let empty = false;
+    let started = false;
+    let error: { e: unknown } | null = null;
+    p.lockedAccess(() => {
+      try {
+        const actions = make();
+        if (!actions.length) {
+          empty = true;
+          return;
+        }
+        started = true;
+        ok = p.executeTransaction((ca) => {
+          for (const a of actions) ca.addAction(a);
+        }, "MCP: " + name);
+      } catch (e) {
+        error = { e };
       }
-      ok = p.executeTransaction((ca) => {
-        for (const a of actions) ca.addAction(a);
-      }, "MCP: " + name);
-    } catch (e) {
-      error = { e };
+    });
+    if (error) {
+      const e = (error as { e: unknown }).e;
+      if (!started && i < 4 && /no longer valid/i.test(toErr(e).message)) {
+        await new Promise((r) => setTimeout(r, 60 * (i + 1)));
+        continue;
+      }
+      throw e;
     }
-  });
-  if (error) throw (error as { e: unknown }).e;
-  if (!empty && !ok) fail("PR_ERROR", `Premiere did not apply ${name}.`, "Nothing changed. Check the arguments against get_sequence (clip ids move after edits), then retry.");
+    if (!empty && !ok) fail("PR_ERROR", `Premiere did not apply ${name}.`, "Nothing changed. Check the arguments against get_sequence (clip ids move after edits), then retry.");
+    return;
+  }
 }
 
 /** Runs a read again when Premiere says an object is no longer valid: right after a transaction it briefly

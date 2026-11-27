@@ -98,7 +98,7 @@ commands.edit_media = async (a) => {
     if (a.vr?.horizontal_view !== undefined) fi.setVrHorzView(a.vr.horizontal_view);
     if (a.vr?.vertical_view !== undefined) fi.setVrVertView(a.vr.vertical_view);
     const c = await clip();
-    commit(p, "interpret footage", () => [c.createSetFootageInterpretationAction(fi)]);
+    await commit(p, "interpret footage", () => [c.createSetFootageInterpretationAction(fi)]);
     done.push("interpreted");
   }
   const simple: Array<[string, (c: ClipProjectItem) => Action]> = [];
@@ -113,7 +113,7 @@ commands.edit_media = async (a) => {
   if (a.offline) simple.push(["offline", (c) => c.createSetOfflineAction()]);
   for (const [what, make] of simple) {
     const c = await clip();
-    commit(p, what, () => [make(c)]);
+    await commit(p, what, () => [make(c)]);
     done.push(what);
   }
   let subclip: Record<string, unknown> | undefined;
@@ -123,7 +123,7 @@ commands.edit_media = async (a) => {
     const before = new Set((await parent.getItems()).map((i) => i.getId()));
     const c = await clip();
     if (typeof c.createSubClipAction !== "function") fail("UNSUPPORTED", "Subclips need Premiere 26.3 or later.");
-    commit(p, "subclip", () => [c.createSubClipAction(s.name, tickAt(s.start), tickAt(s.end), !!s.hard_boundaries, { takeVideo: s.video !== false, takeAudio: s.audio !== false })]);
+    await commit(p, "subclip", () => [c.createSubClipAction(s.name, tickAt(s.start), tickAt(s.end), !!s.hard_boundaries, { takeVideo: s.video !== false, takeAudio: s.audio !== false })]);
     const made = (await parent.getItems()).find((i) => !before.has(i.getId()));
     if (!made) fail("PR_ERROR", "Premiere did not make the subclip.");
     subclip = await itemInfo(made, "clip");
@@ -158,7 +158,7 @@ commands.transcribe = async (a) => {
   if (a.action === "import") {
     const c = await item();
     const segs = T.importFromJSON(a.json);
-    commit(p, "import transcript", () => [T.createImportTextSegmentsAction(segs, c)]);
+    await commit(p, "import transcript", () => [T.createImportTextSegmentsAction(segs, c)]);
     // Premiere 26.5.2 accepts the import, then has no transcript at all, even one it had (seen live, both import
     // routes): say so instead of reporting success.
     if (!T.hasTranscript(await item())) {
@@ -231,10 +231,10 @@ commands.metadata = async (a) => {
   if (a.action === "columns") return { columns: await M.getProjectColumnsMetadata(await item()) };
   if (a.action === "set_xmp") {
     const it = await item();
-    commit(p, "set XMP", () => [M.createSetXMPMetadataAction(it, a.value)]);
+    await commit(p, "set XMP", () => [M.createSetXMPMetadataAction(it, a.value)]);
     return { xmp: await M.getXMPMetadata(await item()) };
   }
   const it = await item();
-  commit(p, "set project metadata", () => [M.createSetProjectMetadataAction(it, a.value, a.fields ?? [])]);
+  await commit(p, "set project metadata", () => [M.createSetProjectMetadataAction(it, a.value, a.fields ?? [])]);
   return { metadata: await M.getProjectMetadata(await item()) };
 };

@@ -34,10 +34,10 @@ commands.place_clip = async (a) => {
     restore = [await clip.getInPoint(C.MediaType.VIDEO), await clip.getOutPoint(C.MediaType.VIDEO)];
     const inT = a.in !== undefined ? tickAt(a.in) : restore[0];
     const outT = a.out !== undefined ? tickAt(a.out) : restore[1];
-    commit(p, "source in/out", () => [clip.createSetInOutPointsAction(inT, outT)]);
+    await commit(p, "source in/out", () => [clip.createSetInOutPointsAction(inT, outT)]);
   }
   try {
-    commit(p, "place clip", () => [
+    await commit(p, "place clip", () => [
       a.mode === "insert"
         ? editor.createInsertProjectItemAction(found.item, tickAt(time, rate), vt.index, at.index, false)
         : editor.createOverwriteItemAction(found.item, tickAt(time, rate), vt.index, at.index),
@@ -47,7 +47,7 @@ commands.place_clip = async (a) => {
       // The item changed by the first transaction is no longer valid (seen live): look it up again.
       const r = restore;
       const again = (await clipItem(p, a.item_id)).clip;
-      commit(p, "restore source in/out", () => [again.createSetInOutPointsAction(r[0], r[1])]);
+      await commit(p, "restore source in/out", () => [again.createSetInOutPointsAction(r[0], r[1])]);
     }
   }
   const placed = await clipsStartingAt(seq, [vt, at], time, rate, a.item_id);
@@ -65,7 +65,7 @@ commands.set_clip = async (a) => {
   const marks = await Promise.all(clips.map(async (c) => ({ in: await c.item.getInPoint(), out: await c.item.getOutPoint() })));
   const byFrames = (cur: TickTime, target: number) =>
     ppro.TickTime.createWithTicks(String(cur.ticksNumber + Math.round((target - cur.seconds) * rate.value) * rate.ticksPerFrame));
-  commit(p, "set clip", () => {
+  await commit(p, "set clip", () => {
     const actions: Action[] = [];
     for (const [i, c] of clips.entries()) {
       const it = c.item;
@@ -91,7 +91,7 @@ commands.duplicate_clip = async (a) => {
   const target: TrackRef = { kind: c.track.kind, index: c.track.index + up };
   if (target.index < 0) fail("BAD_ARGS", `There is no track ${up} below ${trackName(c.track)}.`);
   const editor = ppro.SequenceEditor.getEditor(seq);
-  commit(p, "duplicate clip", () => [editor.createCloneTrackItemAction(c.item, tickAt(a.offset ?? 0, rate), up, up, true, a.mode === "insert")]);
+  await commit(p, "duplicate clip", () => [editor.createCloneTrackItemAction(c.item, tickAt(a.offset ?? 0, rate), up, up, true, a.mode === "insert")]);
   const copies = await clipsStartingAt(seq, [target], secs(tickAt(c.start + (a.offset ?? 0), rate)), rate);
   return changed(seq, [c.track, target], { copy: copies[0] });
 };
@@ -143,7 +143,7 @@ commands.split_clip = async (a) => {
   }
   for (const t of refs) await getTrack(seq, t);
   const time = tickAt(a.time, rate);
-  commit(p, "split", () => refs.map((t) => editor.createRazorTrackAction!(mediaTypeOf(t), t.index, time, true, C.MediaType.VIDEO)));
+  await commit(p, "split", () => refs.map((t) => editor.createRazorTrackAction!(mediaTypeOf(t), t.index, time, true, C.MediaType.VIDEO)));
   return changed(seq, refs, { time: secs(time) });
 };
 
@@ -172,7 +172,7 @@ commands.transition = async (a) => {
     for (const c of clips) {
       for (const start of sides) {
         const item = (await findClip(seq, c.id)).item as VideoClipTrackItem;
-        commit(p, "remove transition", () => [item.createRemoveVideoTransitionAction(start ? C.TransitionPosition.START : C.TransitionPosition.END)]);
+        await commit(p, "remove transition", () => [item.createRemoveVideoTransitionAction(start ? C.TransitionPosition.START : C.TransitionPosition.END)]);
       }
     }
     return changed(seq, clips.map((c) => c.track));
@@ -182,7 +182,7 @@ commands.transition = async (a) => {
   for (const c of clips) for (const start of sides) jobs.push({ c, start, tr: await ppro.TransitionFactory.createVideoTransition(match) });
   for (const { c, start, tr } of jobs) {
     const item = (await findClip(seq, c.id)).item as VideoClipTrackItem;
-    commit(p, "add transition", () => {
+    await commit(p, "add transition", () => {
       const o = new ppro.AddTransitionOptions();
       o.setApplyToStart(start);
       o.setDuration(tickAt(a.duration ?? 0.5, rate));

@@ -1,5 +1,5 @@
 // Every setting the server reads from the environment, in one place.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
@@ -47,18 +47,37 @@ export const DOCS = {
   dir: process.env.PRE_MOTION_DOCS_DIR || join(homedir(), ".pre-motion", "docs"),
 };
 
-/** Folders searched for export (.epr) and sequence (.sqpreset) presets. */
-export const PRESET_DIRS = (
-  process.env.PRE_MOTION_PRESET_DIRS ||
-  [
-    "/Applications/Adobe Media Encoder 2026/Adobe Media Encoder 2026.app/Contents/MediaIO/systempresets",
-    "/Applications/Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app/Contents/Settings/SequencePresets",
-    "/Applications/Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app/Contents/Essential Graphics",
-    join(homedir(), "Documents", "Adobe"),
-  ].join(delimiter)
-)
-  .split(delimiter)
-  .filter(Boolean);
+/** The newest installed app whose folder in appsDir is "<prefix> <year>" (e.g. Adobe Premiere Pro 2027), as the
+ * path of its bundle's Contents folder; undefined when none is installed. */
+function newestApp(appsDir: string, prefix: string): string | undefined {
+  let names: string[] = [];
+  try {
+    names = readdirSync(appsDir);
+  } catch {
+    return undefined;
+  }
+  const year = (n: string) => Number(n.slice(prefix.length + 1));
+  const name = names.filter((n) => n.startsWith(prefix + " ") && /^\d{4}$/.test(n.slice(prefix.length + 1))).sort((a, b) => year(b) - year(a))[0];
+  return name && join(appsDir, name, `${name}.app`, "Contents");
+}
+
+/**
+ * Where find_presets looks by default: the newest Premiere's sequence presets and stock .mogrt templates, the
+ * newest Media Encoder's export presets, and the user's Adobe documents. Found by year so a new Premiere (2027
+ * after 2026) needs no change here.
+ */
+export function defaultPresetDirs(appsDir = "/Applications", home = homedir()): string[] {
+  const pr = newestApp(appsDir, "Adobe Premiere Pro");
+  const ame = newestApp(appsDir, "Adobe Media Encoder");
+  return [
+    ...(ame ? [join(ame, "MediaIO", "systempresets")] : []),
+    ...(pr ? [join(pr, "Settings", "SequencePresets"), join(pr, "Essential Graphics")] : []),
+    join(home, "Documents", "Adobe"),
+  ];
+}
+
+/** Folders searched for export (.epr) and sequence (.sqpreset) presets and .mogrt templates. */
+export const PRESET_DIRS = (process.env.PRE_MOTION_PRESET_DIRS ? process.env.PRE_MOTION_PRESET_DIRS.split(delimiter) : defaultPresetDirs()).filter(Boolean);
 
 /** Folder for frames the server asks Premiere to write (preview_frame). */
 export const TEMP_DIR = join(tmpdir(), "pre-motion");

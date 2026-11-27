@@ -7,6 +7,7 @@ import * as z from "zod/v4";
 import { ALLOWED_DIRS, EXPORT_TIMEOUT_MS, TEMP_DIR } from "../config.ts";
 import { ToolError } from "../errors.ts";
 import { assertAllowed } from "../sandbox.ts";
+import { contactSheet, encodePng, grid } from "../image.ts";
 import { decodePng, type Pixels } from "../png.ts";
 import { measure, toMatch } from "../scopes.ts";
 import { WithImages, type ToolRegistry } from "./registry.ts";
@@ -33,34 +34,44 @@ export async function waitForFile(path: string, ms: number, stableMs = 200, sign
   throw new ToolError("TIMEOUT", `Premiere did not write ${path} in ${Math.round(ms / 1000)} s.`, "Premiere may still be working (check its export progress), or the time or output is wrong.");
 }
 
+/** Longest side of a contact sheet: about 1,300 tokens for a 16:9 sheet. */
+const SHEET_EDGE = 1280;
+
 export function registerOutputTools(r: ToolRegistry): void {
   r.tool(
     "preview_frame",
     {
       title: "Preview frames",
       description:
-        "PNG frames of a sequence as rendered, at one or several timeline times (default: the playhead), to check framing, text and cuts. Costs tokens: keep width small and times few.",
+        "PNG frames of a sequence as rendered, at one or several timeline times (default: the playhead), to check framing, text and cuts. Several times come back as one tiled image (left to right, then down; sheet: false for one image each), far cheaper than separate frames.",
       readOnly: true,
       idempotent: true,
     },
     z.strictObject({
       sequence_id: sequenceId.optional(),
       times: z.array(seconds).min(1).max(9).optional(),
-      width: z.number().int().min(64).max(1920).default(640).describe("Width in px (height keeps the aspect)"),
+      width: z.number().int().min(64).max(1920).default(640).describe("Width of each frame in px (height keeps the aspect)"),
+      sheet: z.boolean().default(true).describe("Several times: tile them into one image (fits 1280 px)"),
     }),
     async (a, signal) => {
       const dir = join(TEMP_DIR, "frames-" + randomBytes(4).toString("hex"));
       mkdirSync(dir, { recursive: true });
       try {
-        const res = (await r.call("preview_frame", { ...a, dir }, signal)) as { frames: Array<{ time: number; file: string }>; [k: string]: unknown };
-        const images = [];
+        const { sheet, ...args } = a;
+        const res = (await r.call("preview_frame", { ...args, dir }, signal)) as { frames: Array<{ time: number; file: string }>; [k: string]: unknown };
+        const pngs: Buffer[] = [];
         for (const f of res.frames) {
           const path = join(dir, f.file);
           await waitForFile(path, 15_000);
-          images.push({ data: readFileSync(path).toString("base64"), mimeType: "image/png" });
+          pngs.push(readFileSync(path));
         }
         const { frames, ...info } = res;
-        return new WithImages({ ...info, times: frames.map((f) => f.time) }, images);
+        const times = frames.map((f) => f.time);
+        if (sheet && pngs.length > 1) {
+          const tiled = encodePng(contactSheet(pngs.map(decodePng), SHEET_EDGE));
+          return new WithImages({ ...info, times, sheet: grid(pngs.length) }, [{ data: tiled.toString("base64"), mimeType: "image/png" }]);
+        }
+        return new WithImages({ ...info, times }, pngs.map((b) => ({ data: b.toString("base64"), mimeType: "image/png" })));
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

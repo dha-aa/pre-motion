@@ -46,3 +46,19 @@ test("batch references", () => {
   assert.throws(() => resolveRefs("$2.placed", results), /refers to step 2/);
   assert.throws(() => resolveRefs("$1.nope", results), /has no "nope"/);
 });
+
+test("preset folders: the newest installed Premiere and Media Encoder, found by year", async () => {
+  const { mkdtempSync, mkdirSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { defaultPresetDirs } = await import("../src/config.ts");
+  const apps = mkdtempSync(join(tmpdir(), "prm-apps-"));
+  for (const d of ["Adobe Premiere Pro 2026", "Adobe Premiere Pro 2027", "Adobe Premiere Pro Beta", "Adobe Media Encoder 2027", "Adobe After Effects 2028"]) mkdirSync(join(apps, d));
+  assert.deepEqual(defaultPresetDirs(apps, "/home/u"), [
+    join(apps, "Adobe Media Encoder 2027", "Adobe Media Encoder 2027.app", "Contents", "MediaIO", "systempresets"),
+    join(apps, "Adobe Premiere Pro 2027", "Adobe Premiere Pro 2027.app", "Contents", "Settings", "SequencePresets"),
+    join(apps, "Adobe Premiere Pro 2027", "Adobe Premiere Pro 2027.app", "Contents", "Essential Graphics"),
+    join("/home/u", "Documents", "Adobe"),
+  ]);
+  assert.deepEqual(defaultPresetDirs(join(apps, "missing"), "/home/u"), [join("/home/u", "Documents", "Adobe")]);
+});

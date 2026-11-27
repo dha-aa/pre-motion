@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.5.0 (2026-11-27)
+
+The model knows which tool to use, and checks its own cut.
+- `guide`: which tool does each job (a map of all 53), and how-tos per area (workflow, design, cutting, motion,
+  color, audio, speech, titles, deliver) with 42 example calls. A test checks every example against the real
+  schemas, so the guide can't teach an argument that doesn't exist. Claude Code shows only tool names until one is
+  loaded; the instructions now send the model to `guide` first, and `get_project` says so until it has been read.
+- `review_edit`: a senior editor's critique of a sequence without rendering: black gaps and sub-frame seams (the
+  black flashes found live), flash frames, shots under 1 s among longer ones, runs of equal-length shots, jump
+  cuts not covered by b-roll or a punch-in, cuts that change nothing, too many transitions, footage past 120%
+  (vertical: past filling the height), stills that never move, invisible and disabled clips, hidden tracks, music
+  not ducked under dialogue or stopping dead, boosted levels, a slow open on vertical. Each issue has its time,
+  clips and a fix; repeats are grouped unless `all`. Music tracks are guessed from audio-only files and named in
+  `assumed`; `music_tracks` corrects them.
+- `preview_frame`: several times come back as one tiled image (`sheet: false` for one each): six frames cost
+  about one image instead of six.
+- `batch`: every step is checked before any runs (a bad step 9 no longer leaves steps 1-8 done); `as` names a
+  step for `"$name.path"` references (a misspelt name is an error, a plain `"$word"` stays text); `defaults`
+  shares arguments per tool; `"$$"` is a literal `"$"`; server tools (`review_edit`, `measure_frames`,
+  `captions`...) can be steps.
+- The editing rules are shared by the instructions and the guide (`src/guide.ts`).
+
+Checked live on Premiere 27.0.0, and fixed:
+- A change right after another one could fail with "The script object is no longer valid." after part of it was
+  done (`set_param` volume keyframes straight after trimming the clip: the keyframes landed, their easing did not,
+  and the call reported an error). Premiere briefly rejects even fresh objects after a transaction; every change
+  now builds its actions again a moment later when that happens (nothing has been applied at that point).
+- `find_presets` found nothing on Premiere 2027: it looked only in the 2026 folders. It now looks in the newest
+  installed Premiere and Media Encoder.
+- `set_param` on a title's text: Premiere 27.0 adds `MogrtText`, used now for templates whose text takes it. A
+  Premiere text layer (every template shipped with Premiere) still can't be set from a script in 27.0; the error
+  says so plainly instead of "doesn't take text".
+
 ## 0.4.0 (2026-10-31)
 
 - `captions`: SRT or WebVTT from a clip's transcript, timed on the sequence: 1-2 balanced lines, cues ending at

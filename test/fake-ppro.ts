@@ -140,10 +140,22 @@ export interface FakeState {
   mogrtText: boolean;
   /** The open project's root bin (subclips go next to their clip). */
   root?: Item;
+  /** Premiere settling after a transaction (seen live, 27.0): the next parameter action made throws "no longer
+   * valid" once, even from a freshly looked-up parameter. Only with fakePremiere({ settling: true }). */
+  settling?: boolean;
+  stale?: boolean;
 }
 
 function guard(state: FakeState, what: string): void {
   if (!state.locked) throw new Error(`${what}: actions must be created inside project.lockedAccess`);
+}
+
+/** A parameter action made while Premiere is still settling from the last transaction (settling mode). */
+function settle(state: FakeState): void {
+  if (state.stale) {
+    state.stale = false;
+    throw new Error("The script object is no longer valid.");
+  }
 }
 
 // ---------------------------------------------------------------- effects
@@ -156,7 +168,8 @@ class Param {
   private readonly state: FakeState;
   readonly displayName: string;
   readonly animatable: boolean;
-  /** A graphic's Source Text before Premiere 27 (seen live, 26.5.2): unreadable and unwritable from a script. */
+  /** A Premiere text layer's Source Text (seen live, 26.5.2 and 27.0): unreadable and unwritable from a script.
+   * 27.0 has MogrtText, but this parameter takes Premiere's internal ArbData, which the API can't build. */
   sealedText = false;
   constructor(state: FakeState, displayName: string, value: unknown, animatable: boolean = true) {
     this.state = state;
@@ -186,23 +199,33 @@ class Param {
   }
   async getValueAtTime(t: TickTime) {
     if (!t) throw new Error("getValueAtTime needs a time");
-    if (this.sealedText) throw new Error("getValueAtTime is not supported for these value types. Use GetKeyframeAtTime to get a keyframe object at time.");
+    if (this.sealedText) {
+      throw new Error(
+        this.state.mogrtText
+          ? "getValueAtTime() is not supported for Color, MogrtText, or MogrtComment type component parameters. Use getStartValue() to get the current value of component parameters of those types."
+          : "getValueAtTime is not supported for these value types. Use GetKeyframeAtTime to get a keyframe object at time.",
+      );
+    }
     if (!this.timeVarying || !this.keyframes.size) return { value: this.value instanceof MogrtText ? this.value.getText() : this.value };
     const keys = [...this.keyframes.keys()].sort((x, y) => x - y);
     const before = keys.filter((k) => k <= t.ticksNumber).pop() ?? keys[0];
     return { value: this.keyframes.get(before) };
   }
   createKeyframe(v: unknown) {
+    if (this.sealedText && this.state.mogrtText) throw new Error("createKeyframe: an ArbData value is required for this parameter.");
     if (this.sealedText || (typeof v === "string" && typeof this.value !== "string")) throw new Error("Illegal Parameter type");
+    if (v instanceof MogrtText && !(this.value instanceof MogrtText)) throw new Error("Illegal Parameter type");
     if (typeof this.value === "number" && typeof v !== "number") throw new Error(`createKeyframe: ${this.displayName} takes a number`);
     return { value: { value: this.stored(v) }, position: TickTime.TIME_ZERO, raw: v };
   }
   createSetValueAction(kf: { raw: unknown }): Action {
     guard(this.state, "createSetValueAction");
+    settle(this.state);
     return { apply: () => (this.value = kf.raw instanceof MogrtText ? kf.raw : this.stored(kf.raw)) };
   }
   createSetTimeVaryingAction(on: boolean): Action {
     guard(this.state, "createSetTimeVaryingAction");
+    settle(this.state);
     return {
       apply: () => {
         this.timeVarying = on;
@@ -215,6 +238,7 @@ class Param {
   }
   createAddKeyframeAction(kf: { value: { value: unknown }; position: TickTime }): Action {
     guard(this.state, "createAddKeyframeAction");
+    settle(this.state);
     return {
       apply: () => {
         if (!this.timeVarying) throw new Error("keyframe on a parameter that is not time varying");
@@ -224,6 +248,7 @@ class Param {
   }
   createSetInterpolationAtKeyframeAction(t: TickTime, mode: number): Action {
     guard(this.state, "createSetInterpolationAtKeyframeAction");
+    settle(this.state);
     return {
       apply: () => {
         if (!this.keyframes.has(t.ticksNumber)) throw new Error("no keyframe at that time");
@@ -1121,6 +1146,7 @@ export class Project {
       return false;
     }
     this.state.transactions.push(name);
+    if (this.state.settling) this.state.stale = true;
     return true;
   }
   props = new Map<string, string>();
@@ -1288,12 +1314,15 @@ class SequenceEditor {
     if (!locked) guard(this.state, "insertMogrtFromPath");
     const item = new Item(this.state, path.split("/").pop()!, "clip", path, 5, true, false);
     let chain: Chain;
-    if (this.state.mogrtText) {
+    if (this.state.mogrtText && path.includes("/ae-templates/")) {
+      // A template made in After Effects: its text is an Essential Graphics property (Premiere 27's MogrtText).
+      // Modelled from Adobe's reference; not yet seen live (no such template ships with Premiere).
       const text = new MogrtText();
       text.setText("Title");
       chain = new Chain(this.state, [...videoComponents(this.state), new Component("Graphic Parameters", "AE.ADBE Capsule", [new Param(this.state, "Title Text", text)])]);
     } else {
-      // As seen live (26.5.2): Vector Motion first, the Text effect a moment later; its Source Text is sealed.
+      // A Premiere text layer, as every template shipped with Premiere is (seen live, 26.5.2 and 27.0): Vector
+      // Motion first, the Text effect a moment later; its Source Text is sealed.
       const source = new Param(this.state, "Source Text", undefined, false);
       source.sealedText = true;
       const textFx = new Component("Text", "AE.ADBE Text", [source, new Param(this.state, "Position", [0.5, 0.53])]);
@@ -1325,8 +1354,8 @@ class SequenceEditor {
 
 // ---------------------------------------------------------------- the module
 
-export function fakePremiere(opts: { razor?: boolean; ame?: boolean; mogrtText?: boolean } = {}) {
-  const state: FakeState = { locked: false, transactions: [], razor: !!opts.razor, nextId: 100, mogrtText: !!opts.mogrtText };
+export function fakePremiere(opts: { razor?: boolean; ame?: boolean; mogrtText?: boolean; settling?: boolean } = {}) {
+  const state: FakeState = { locked: false, transactions: [], razor: !!opts.razor, nextId: 100, mogrtText: !!opts.mogrtText, settling: !!opts.settling };
   let project: Project | null = new Project(state, "Test.prproj", "/projects/Test.prproj");
   state.root = project.root;
   const exported: string[] = [];

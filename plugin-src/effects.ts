@@ -230,7 +230,7 @@ commands.grade = async (a) => {
     if (have < which - 1) fail("NOT_FOUND", `Clip ${c.id} has ${have} Lumetri Color; there is no number ${which} to add after.`, `Use lumetri ${have + 1} to add one.`);
     if (have === which - 1) missing.push({ chain: await chainOf(c), comp: await ppro.VideoFilterFactory.createComponent(LUMETRI) });
   }
-  if (missing.length) commit(p, "add Lumetri Color", () => missing.map((m) => (m.chain as VideoComponentChain).createAppendComponentAction(m.comp as Component)));
+  if (missing.length) await commit(p, "add Lumetri Color", () => missing.map((m) => (m.chain as VideoComponentChain).createAppendComponentAction(m.comp as Component)));
   const writes = Object.keys(settings).length || a.reset;
   if (writes) {
     // Every clip's settings in one transaction: one undo step (seen live, several parameters apply together).
@@ -242,7 +242,7 @@ commands.grade = async (a) => {
       }
       return out;
     });
-    commit(p, "grade", () =>
+    await commit(p, "grade", () =>
       targets.flatMap((ps) =>
         Object.entries(ps)
           .filter(([key]) => key in settings || a.reset)
@@ -290,7 +290,7 @@ commands.apply_effect = async (a) => {
     if (!comp) fail("NOT_FOUND", `Premiere has no ${video ? "video" : "audio"} effect "${a.effect}".`, `list_effects kind ${video ? "video" : "audio"} lists them.`);
     jobs.push({ chain: await chainOf(c), comp });
   }
-  commit(p, "apply effect", () =>
+  await commit(p, "apply effect", () =>
     jobs.map((j) => {
       const chain = j.chain as VideoComponentChain;
       return a.index !== undefined ? chain.createInsertComponentAction(j.comp as Component, a.index) : chain.createAppendComponentAction(j.comp as Component);
@@ -310,7 +310,7 @@ commands.remove_effect = async (a) => {
   // The API removes even Motion (seen live), which leaves a clip Premiere's UI can't repair: refuse built-ins.
   const builtIn = found.find((f) => BUILT_IN.test(f.match));
   if (builtIn) fail("BAD_ARGS", `${builtIn.name} is built into every clip and can't be removed.`, "set_param it instead (e.g. Opacity 0, Scale 100, Level -96 dB).");
-  commit(p, "remove effect", () => found.map((f) => (f.chain as VideoComponentChain).createRemoveComponentAction(f.comp)));
+  await commit(p, "remove effect", () => found.map((f) => (f.chain as VideoComponentChain).createRemoveComponentAction(f.comp)));
   return { removed: found[0].name, clips: clips.map((c) => c.id) };
 };
 
@@ -322,17 +322,30 @@ async function paramValue(param: ComponentParam, v: unknown): Promise<unknown> {
       (start as { setText(t: string): boolean }).setText(v);
       return start;
     }
-    // A graphic's text needs MogrtText (Premiere 27.0); before it, Premiere rejects every value (seen live, 26.5.2).
     const current = start && typeof start === "object" ? (start as { value?: unknown }).value : start;
-    if (typeof current !== "string") {
-      const has = (ppro as unknown as { MogrtText?: unknown }).MogrtText;
-      fail(
-        "UNSUPPORTED",
-        has ? `${param.displayName} doesn't take text.` : `${param.displayName} can't be set from a script before Premiere 27.0 (it has no MogrtText).`,
-        has ? "get_clip shows the parameter's value type." : "Change it in the Essential Graphics panel. For captions, write an SRT with the captions tool and drag it onto the timeline.",
-      );
+    if (typeof current === "string") return v;
+    // Premiere 27.0: a template's text takes a MogrtText built here (Adobe's reference). A Premiere text layer's
+    // Source Text (every template shipped with Premiere, Type tool titles) takes Premiere's internal ArbData
+    // instead, which the API can't build: "an ArbData value is required" (seen live, 27.0). Before 27.0 there is
+    // no MogrtText and Premiere rejects every value (seen live, 26.5.2).
+    const MT = (ppro as unknown as { MogrtText?: new () => { setText(t: string): boolean } }).MogrtText;
+    const panel = "Change it in the Essential Graphics panel. For captions, write an SRT with the captions tool and drag it onto the timeline.";
+    if (!MT) fail("UNSUPPORTED", `${param.displayName} can't be set from a script before Premiere 27.0 (it has no MogrtText).`, panel);
+    const text = new MT!();
+    text.setText(v);
+    try {
+      param.createKeyframe(text as never);
+    } catch (e) {
+      if (/ArbData/i.test(toErr(e).message)) {
+        fail(
+          "UNSUPPORTED",
+          `${param.displayName} is a Premiere text layer: its text can't be set from a script, even in Premiere 27 (it takes Premiere's internal text data, which the API can't build).`,
+          `${panel} Templates made in After Effects with the text as an Essential Graphics property can be set (Premiere 27+).`,
+        );
+      }
+      fail("UNSUPPORTED", `${param.displayName} doesn't take text.`, "get_clip shows the parameter's value type.");
     }
-    return v;
+    return text;
   }
   if (Array.isArray(v)) {
     if (v.length === 2) return new ppro.PointF(v[0], v[1]);
@@ -363,7 +376,7 @@ commands.edit_keyframes = async (a) => {
   if (a.delete === "all") {
     if (param.isTimeVarying()) {
       const pr = param;
-      commit(p, "delete keyframes", () => [pr.createSetTimeVaryingAction(false)]);
+      await commit(p, "delete keyframes", () => [pr.createSetTimeVaryingAction(false)]);
       changed.push("all deleted");
     }
   } else if (Array.isArray(a.delete)) {
@@ -371,19 +384,19 @@ commands.edit_keyframes = async (a) => {
       const pr = (await lookup()).param;
       const at = keyAt(pr, t, k);
       if (!at) fail("NOT_FOUND", `No keyframe at ${t} s.`, "edit_keyframes without changes lists them.");
-      commit(p, "delete keyframe", () => [pr.createRemoveKeyframeAction(at, true)]);
+      await commit(p, "delete keyframe", () => [pr.createRemoveKeyframeAction(at, true)]);
       changed.push(`deleted ${t}`);
     }
   }
   if (a.from !== undefined) {
     const pr = (await lookup()).param;
-    commit(p, "delete keyframes", () => [pr.createRemoveKeyframeRangeAction(paramTime(a.from, k), paramTime(a.to, k), true)]);
+    await commit(p, "delete keyframes", () => [pr.createRemoveKeyframeRangeAction(paramTime(a.from, k), paramTime(a.to, k), true)]);
     changed.push(`deleted ${a.from}-${a.to}`);
   }
   if (a.ease) {
     const pr = (await lookup()).param;
     const at = a.times ? (a.times as number[]).map((t) => keyAt(pr, t, k) ?? fail("NOT_FOUND", `No keyframe at ${t} s.`)) : pr.getKeyframeListAsTickTimes();
-    commit(p, "keyframe interpolation", () => at.map((t) => pr.createSetInterpolationAtKeyframeAction(t, constant("InterpolationMode", EASE[a.ease]), true)));
+    await commit(p, "keyframe interpolation", () => at.map((t) => pr.createSetInterpolationAtKeyframeAction(t, constant("InterpolationMode", EASE[a.ease]), true)));
     changed.push(`${a.ease} on ${at.length}`);
   }
   ({ f, param } = await lookup());
@@ -428,20 +441,20 @@ commands.set_param = async (a) => {
   if (a.keyframes === undefined) {
     const v = await paramValue(param, db ? fromDb(a.value) : a.value);
     if (param.isTimeVarying()) {
-      commit(p, "stop animation", () => [param.createSetTimeVaryingAction(false)]);
+      await commit(p, "stop animation", () => [param.createSetTimeVaryingAction(false)]);
       ({ f, param, index } = await lookup());
     }
     const pr = param;
-    commit(p, "set parameter", () => [pr.createSetValueAction(make(pr, v), true)]);
+    await commit(p, "set parameter", () => [pr.createSetValueAction(make(pr, v), true)]);
   } else {
     if (!(await param.areKeyframesSupported())) fail("UNSUPPORTED", `${f.name} ${param.displayName} can't be animated.`, "Pass value instead of keyframes.");
     const kfs: Array<{ time: TickTime; value: unknown; ease: string }> = [];
     for (const kf of a.keyframes) kfs.push({ time: paramTime(kf.time, k), value: await paramValue(param, db ? fromDb(kf.value) : kf.value), ease: kf.ease ?? "bezier" });
     // Turning animation off drops the old keyframes; then the new ones, then their interpolation.
     const p1 = param;
-    commit(p, "clear keyframes", () => (p1.isTimeVarying() ? [p1.createSetTimeVaryingAction(false), p1.createSetTimeVaryingAction(true)] : [p1.createSetTimeVaryingAction(true)]));
+    await commit(p, "clear keyframes", () => (p1.isTimeVarying() ? [p1.createSetTimeVaryingAction(false), p1.createSetTimeVaryingAction(true)] : [p1.createSetTimeVaryingAction(true)]));
     const p2 = (await lookup()).param;
-    commit(p, "add keyframes", () =>
+    await commit(p, "add keyframes", () =>
       kfs.map((x) => {
         const kf = make(p2, x.value);
         kf.position = x.time;
@@ -449,7 +462,7 @@ commands.set_param = async (a) => {
       }),
     );
     const p3 = (await lookup()).param;
-    commit(p, "keyframe interpolation", () => kfs.map((x) => p3.createSetInterpolationAtKeyframeAction(x.time, constant("InterpolationMode", EASE[x.ease]), true)));
+    await commit(p, "keyframe interpolation", () => kfs.map((x) => p3.createSetInterpolationAtKeyframeAction(x.time, constant("InterpolationMode", EASE[x.ease]), true)));
   }
   const now = await lookup();
   return { clip: c.id, effect: now.f.name, param: await settled(() => paramInfo(now.param, now.index, paramTime(c.start, k), k, now.f.match)) };

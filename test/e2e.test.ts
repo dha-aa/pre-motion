@@ -7,15 +7,16 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { decodePng } from "../src/png.ts";
 import { loadPlugin } from "./plugin-harness.ts";
 
 const EXPECTED_TOOLS = [
   "add_marker", "app_settings", "apply_effect", "batch", "captions", "close_project", "create_bin", "create_sequence",
   "delete_clips", "detect_scenes", "duplicate_clip", "duplicate_sequence", "edit_item", "edit_keyframes",
   "edit_marker", "edit_media", "encode", "export_sequence", "export_timeline", "find_presets", "get_clip",
-  "get_item", "get_project", "get_sequence", "grade", "import_from", "import_media", "insert_mogrt", "list_effects",
+  "get_item", "get_project", "get_sequence", "grade", "guide", "import_from", "import_media", "insert_mogrt", "list_effects",
   "measure_frames", "metadata", "new_project", "open_project", "place_clip", "preview_frame", "properties", "remove_effect",
-  "run_script", "save_project", "selection", "set_clip", "set_param", "set_sequence", "set_track", "source_monitor",
+  "review_edit", "run_script", "save_project", "selection", "set_clip", "set_param", "set_sequence", "set_track", "source_monitor",
   "split_clip", "subsequence", "transcribe", "transition", "uxp_docs", "watch_events",
 ];
 
@@ -136,6 +137,15 @@ test("an edit from import to preview and export, through the real bridge", async
     return join(allowed, n);
   });
 
+  // get_project points to the guide until it has been read; the guide is plain text, not JSON.
+  assert.match((await s.call("get_project")).json.guide, /Call guide first/);
+  const guide = await s.call("guide", { topics: ["cutting", "audio"] });
+  assert.equal(guide.isError, false);
+  assert.match(guide.content[0].text, /^# cutting\n- Lay clips down/);
+  assert.match(guide.content[0].text, /\n\n# audio\n/);
+  assert.equal((await s.call("get_project")).json.guide, undefined);
+  assert.equal((await s.call("guide", { topics: ["colour"] })).json.error.code, "BAD_ARGS");
+
   const imp = await s.call("import_media", { paths: media });
   assert.equal(imp.isError, false, JSON.stringify(imp.json));
   const [a, b] = imp.json.items.map((i: { id: string }) => i.id);
@@ -158,19 +168,46 @@ test("an edit from import to preview and export, through the real bridge", async
   const failing = await s.call("batch", { steps: [{ tool: "set_clip", args: { clips: ["V1.1"], name: "Hook" } }, { tool: "set_clip", args: { clips: ["V1.9"], name: "x" } }] });
   assert.equal(failing.json.done, 1);
   assert.deepEqual([failing.json.failed.step, failing.json.failed.error.code], [2, "NOT_FOUND"]);
-  const refused = await s.call("batch", { steps: [{ tool: "preview_frame", args: {} }] });
-  assert.equal(refused.json.failed.error.code, "BAD_ARGS");
+  // Checked before anything runs: a bad step anywhere means nothing ran (no new undo steps either).
+  const refused = await s.call("batch", { steps: [{ tool: "set_clip", args: { clips: ["V1.1"], name: "x" } }, { tool: "preview_frame", args: {} }] });
+  assert.equal(refused.isError, true);
+  assert.match(refused.json.error.message, /^Nothing ran: step 2: batch can't run preview_frame/);
+  // named steps, defaults, and server-side tools as steps
+  const named = await s.call("batch", {
+    defaults: { get_sequence: { tracks: ["V1"] } },
+    steps: [
+      { tool: "get_sequence", as: "seq", args: {} },
+      { tool: "set_clip", args: { clips: ["$seq.tracks.0.clips.1.id"], name: "Second" } },
+      { tool: "review_edit", args: {} },
+    ],
+  });
+  assert.equal(named.isError, false, JSON.stringify(named.json));
+  assert.deepEqual(named.json.results[0].tracks.map((t: { id: string }) => t.id), ["V1"]);
+  assert.equal(named.json.results[1].tracks[0].clips[1].name, "Second");
+  assert.ok(named.json.results[2].summary);
 
   const got = await s.call("get_sequence", {});
   const v1 = got.json.tracks.find((t: { id: string }) => t.id === "V1");
-  assert.deepEqual(v1.clips.map((c: any) => [c.id, c.name, c.start]), [["V1.1", "Hook", 0], ["V1.2", "b.mp4", 10]]);
+  assert.deepEqual(v1.clips.map((c: any) => [c.id, c.name, c.start]), [["V1.1", "Hook", 0], ["V1.2", "Second", 10]]);
 
+  // review_edit: a vertical edit opening on a 10 s shot; the clips' own sound is dialogue.
+  const rev = await s.call("review_edit", {});
+  assert.equal(rev.isError, false, JSON.stringify(rev.json));
+  assert.deepEqual(rev.json.issues.map((i: { rule: string }) => i.rule), ["slow_open"]);
+  assert.deepEqual(rev.json.assumed, { music: [], dialogue: ["A1"] });
+  assert.equal(rev.json.summary, "0 warning(s), 1 note(s)");
+
+  // Several times: one tiled image (frames side by side), or one image each with sheet false.
   const prev = await s.call("preview_frame", { times: [1, 12], width: 270 });
   assert.equal(prev.isError, false, JSON.stringify(prev.json));
-  assert.deepEqual(prev.json, { sequence: "Short", width: 270, height: 480, times: [1, 12] });
+  assert.deepEqual(prev.json, { sequence: "Short", width: 270, height: 480, times: [1, 12], sheet: { cols: 2, rows: 1 } });
   const imgs = prev.content.filter((c) => c.type === "image");
-  assert.equal(imgs.length, 2);
+  assert.equal(imgs.length, 1);
   assert.equal(imgs[0].mimeType, "image/png");
+  const tiled = decodePng(Buffer.from(imgs[0].data, "base64"));
+  assert.deepEqual([tiled.width, tiled.height], [270 * 2 + 4, 480]);
+  const each = await s.call("preview_frame", { times: [1, 12], width: 270, sheet: false });
+  assert.equal(each.content.filter((c) => c.type === "image").length, 2);
   assert.ok(!readdirSync(join(tmpdir(), "pre-motion")).some((d) => d.startsWith("frames-") && readdirSync(join(tmpdir(), "pre-motion", d)).length), "frames are cleaned up");
 
   // measure_frames: numbers, no images; the fake renders flat grey, so every clip matches the reference.
@@ -216,7 +253,7 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal(await code("transition", { clips: ["A1.1"] }), "UNSUPPORTED");
   assert.equal(await code("run_script", { code: "return 1" }), "FORBIDDEN");
   // One undo step per change; failed and refused calls left none.
-  assert.deepEqual(p.state.transactions, ["MCP: sequence settings", "MCP: place clip", "MCP: place clip", "MCP: add transition", "MCP: set clip"]);
+  assert.deepEqual(p.state.transactions, ["MCP: sequence settings", "MCP: place clip", "MCP: place clip", "MCP: add transition", "MCP: set clip", "MCP: set clip"]);
   // close_project closes only the project it names, and only with save or discard.
   assert.equal(await code("close_project", { path: "/other/Other.prproj", discard: true }), "BAD_ARGS");
   assert.equal(await code("close_project", { path: "/projects/Test.prproj" }), "BAD_ARGS");

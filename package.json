@@ -1,6 +1,6 @@
 {
   "name": "pre-motion",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "MCP server that edits a live Adobe Premiere Pro timeline through a UXP plugin",
   "keywords": [
     "mcp",

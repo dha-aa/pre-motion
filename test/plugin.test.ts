@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { loadPlugin } from "./plugin-harness.ts";
 
 /** A project with two videos and a music file imported, and an empty active 1920x1080 sequence. */
-async function setup(opts: { razor?: boolean; ame?: boolean; mogrtText?: boolean } = {}) {
+async function setup(opts: { razor?: boolean; ame?: boolean; mogrtText?: boolean; settling?: boolean } = {}) {
   const h = loadPlugin(opts);
   const run = h.plugin.commands;
   const imp = await run.import_media({ paths: ["/media/a.mp4", "/media/b.mp4", "/media/music.wav"] });
@@ -196,12 +196,18 @@ test("audio: effects by display name, volume in dB; video effects refuse audio c
   await rejects(run.apply_effect({ clips: ["A2.1"], effect: "Reverb" }), "NOT_FOUND");
 });
 
-test("mogrt on Premiere 27: insert, then its text is a parameter", async () => {
+test("mogrt on Premiere 27: an After Effects template's text is a parameter (MogrtText)", async () => {
   const { run } = await setup({ mogrtText: true });
-  const r = await run.insert_mogrt({ path: "/presets/Basic Title.mogrt", time: 1, video_track: "V2", audio_track: "A1" });
+  const r = await run.insert_mogrt({ path: "/ae-templates/Lower Third.mogrt", time: 1, video_track: "V2", audio_track: "A1" });
   assert.deepEqual(r.placed, ["V2.1"]);
   const t = await run.set_param({ clip: "V2.1", effect: "Graphic Parameters", param: "Title Text", value: "Hello there" });
   assert.equal(t.param.value, "Hello there");
+});
+
+test("mogrt on Premiere 27: a Premiere text layer's text still can't be set, and the error says why (seen live, 27.0)", async () => {
+  const { run } = await setup({ mogrtText: true });
+  await run.insert_mogrt({ path: "/presets/Basic Title.mogrt", time: 1, video_track: "V2", audio_track: "A1" });
+  await rejects(run.set_param({ clip: "V2.1", effect: "Text", param: "Source Text", value: "Hello" }), "UNSUPPORTED", /Premiere text layer.*even in Premiere 27.*After Effects/s);
 });
 
 test("mogrt on Premiere 26.5: insert waits for the Text effect; setting the text says it needs 27", async () => {
@@ -290,4 +296,20 @@ test("no project, no active sequence", async () => {
   await rejects(h.plugin.commands.get_sequence({}), "NOT_FOUND", /No sequence is active/);
   h.premierepro.Project.getActiveProject = async () => null as never;
   await rejects(h.plugin.commands.get_project({ depth: 1 }), "NOT_FOUND", /No project/);
+});
+
+test("a parameter Premiere is still settling after a transaction is tried again, and applied once (seen live, 27.0)", async () => {
+  const { run, a, music, state } = await setup({ settling: true });
+  await run.place_clip({ item_id: a, time: 0 });
+  await run.place_clip({ item_id: music, time: 0, audio_track: "A2" });
+  // the live case: trim, then keyframes on the same clip straight after
+  await run.set_clip({ clips: ["A2.1"], end: 8 });
+  const before = state.transactions.length;
+  const kf = await run.set_param({ clip: "A2.1", effect: "Volume", param: "Level", keyframes: [{ time: 0, value: -15 }, { time: 6, value: -15 }, { time: 8, value: -60 }] });
+  assert.deepEqual(kf.param.keyframes, [0, 6, 8]);
+  assert.deepEqual(state.transactions.slice(before), ["MCP: clear keyframes", "MCP: add keyframes", "MCP: keyframe interpolation"], "each step once");
+  const v = await run.set_param({ clip: "V1.1", effect: "Motion", param: "Scale", value: 112 });
+  assert.equal(v.param.value, 112);
+  const listed = await run.edit_keyframes({ clip: "A2.1", effect: "Volume", param: "Level" });
+  assert.deepEqual(listed.keyframes.map((k: { ease: string }) => k.ease), ["bezier", "bezier", "bezier"]);
 });
