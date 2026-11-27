@@ -111,18 +111,23 @@ export function registerSequenceTools(r: ToolRegistry): void {
     "add_marker",
     {
       title: "Add marker",
-      description: "Adds a marker to a sequence or a project item. Chapter markers become chapters in exported files.",
+      description: "Adds a marker to a sequence or a project item, or one at each of times (same name, comment, colour; one undo step: use it for many markers, not many calls). Chapter markers become chapters in exported files.",
       destructive: false,
     },
     z.strictObject({
       ...owner,
-      time: seconds,
+      time: seconds.optional(),
+      times: z.array(seconds).min(1).max(1000).optional().describe("One marker at each of these times, in one step"),
       name: z.string().optional(),
       comment: z.string().optional(),
       duration: z.number().min(0).default(0).describe("Seconds (0: a point marker)"),
       type: z.enum(MARKER_TYPES).default("comment"),
       color: z.enum(MARKER_COLORS).optional(),
     }),
+    (a) => {
+      if ((a.time === undefined) === (a.times === undefined)) throw new ToolError("BAD_ARGS", "Pass time, or times for several markers.");
+      return a;
+    },
   );
 
   r.bridged(

@@ -313,3 +313,53 @@ test("a parameter Premiere is still settling after a transaction is tried again,
   const listed = await run.edit_keyframes({ clip: "A2.1", effect: "Volume", param: "Level" });
   assert.deepEqual(listed.keyframes.map((k: { ease: string }) => k.ease), ["bezier", "bezier", "bezier"]);
 });
+
+test("a command whose first read is stale right after another command runs again; nothing is done twice (seen live, 27.0)", async () => {
+  const { run, a, state, plugin } = await setup({ settling: true });
+  await run.place_clip({ item_id: a, time: 0 });
+  const before = state.transactions.length;
+  // straight after place_clip's transaction: set_param's first clip read throws, then works
+  const v = await run.set_param({ clip: "V1.1", effect: "Motion", param: "Scale", value: 110 });
+  assert.equal(v.param.value, 110);
+  assert.deepEqual(state.transactions.slice(before), ["MCP: set parameter"], "applied once");
+  // an error after part of a call was done says so, so it isn't simply sent again
+  await assert.rejects(
+    plugin.runCommand(async () => {
+      await plugin.commands.set_clip({ clips: ["V1.1"], name: "Hook" });
+      throw new Error("The script object is no longer valid.");
+    }, {}),
+    (e: unknown) => {
+      const err = plugin.toErr(e);
+      assert.match(err.message, /no longer valid\. \(Premiere had already made 1 change for this call\)/);
+      assert.match(err.hint ?? "", /Part of it was done/);
+      return true;
+    },
+  );
+});
+
+test("add_marker times: many markers in one undo step, coloured in one more (dozens of single adds jammed Premiere 27)", async () => {
+  const { run, state } = await setup();
+  const before = state.transactions.length;
+  const r = await run.add_marker({ times: [0.5, 1, 1.5, 2], name: "Beat", color: "yellow" });
+  assert.deepEqual(r, { added: 4, times: [0.5, 1, 1.5, 2] });
+  assert.deepEqual(state.transactions.slice(before), ["MCP: add 4 markers", "MCP: marker colours"]);
+  const listed = (await run.get_sequence({})).markers;
+  assert.deepEqual(listed.map((m: any) => [m.name, m.time, m.color]), [["Beat", 0.5, "yellow"], ["Beat", 1, "yellow"], ["Beat", 1.5, "yellow"], ["Beat", 2, "yellow"]]);
+  // one marker still works the old way
+  const one = await run.add_marker({ time: 3, name: "Drop" });
+  assert.equal(one.name, "Drop");
+});
+
+test("place_clip says when it could not put the item's source in/out back, and how to (seen live, 27.0)", async () => {
+  const { run, a, state } = await setup();
+  let sets = 0;
+  // the range is set and the clip placed; putting the marks back is refused for good
+  state.refuse = (what: string) => what === "createSetInOutPointsAction" && ++sets > 1;
+  await assert.rejects(run.place_clip({ item_id: a, time: 0, in: 2, out: 4 }), (e: { code: string; message: string; hint: string }) => {
+    assert.match(e.message, /could not put back a\.mp4's source in\/out \(it had 0-10 s\)/);
+    assert.match(e.message, /Premiere had already made 2 changes/);
+    assert.match(e.hint, /edit_media.*"in":0,"out":10/);
+    return true;
+  });
+  state.refuse = undefined;
+});

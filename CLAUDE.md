@@ -18,11 +18,15 @@ npm run typecheck
   `src/slim.ts` (slimmed tools/list, SDK validation errors -> BAD_ARGS) · `src/docs.ts` (UXP docs cache/search).
 - `src/guide.ts` what the `guide` tool serves (`TOOL_MAP`, how-to topics with example calls, `EDIT_RULES`, shared
   with `SERVER_INSTRUCTIONS`) · `src/review.ts` `review_edit`'s rules (pure; `src/tools/review.ts` gathers the
-  data) · `src/image.ts` contact sheets (PNG encode with node:zlib).
+  data) · `src/image.ts` contact sheets (PNG encode with node:zlib) · `src/craft.ts` the plans behind the editing
+  tools (kept ranges, duck keys, moves, reframe, beat cuts; pure) · `src/beats.ts` beat detection (ffmpeg decode,
+  band-normalised spectral flux, tempo, beat tracking).
 - `src/tools/registry.ts` `ToolRegistry.bridged` / `.tool`; every tool's schema and handler are kept by name
   (`schemas`, `runs`) for `batch` and the guide test. `bridged`'s `finish` adds to the plugin's result.
   Tools by group: `project`, `sequence`, `timeline`, `effects` (grade too), `output` (measure_frames: `src/png.ts`
-  decodes, `src/scopes.ts` measures), `review` (review_edit), `meta` (guide, batch, run_script, uxp_docs);
+  decodes, `src/scopes.ts` measures), `review` (review_edit), `craft` (remove_silence, duck_music, beat_markers,
+  cut_to_beat, animate, reframe: server-side, built from existing plugin commands), `meta` (guide, batch, run_script,
+  uxp_docs);
   shared schemas in `schemas.ts`. MCP SDK **v2** (`@modelcontextprotocol/server`, `zod/v4`); every schema is a
   `z.strictObject` (static test).
 - `plugin-src/*.ts` the plugin: script files with no imports, compiled to `build/plugin/` and joined in `MODULES`
@@ -32,7 +36,8 @@ npm run typecheck
 - Tests: `test/plugin.test.ts` (commands in a vm via `test/plugin-harness.ts`), `e2e.test.ts` (built server over
   stdio + real plugin over WebSocket), `static.test.ts` (versions, strict schemas, every bridged tool has a plugin
   command, refs), `guide.test.ts` (map = tools, examples pass schemas), `review.test.ts` (each rule on synthetic
-  timelines), `batch.test.ts`, `image.test.ts`.
+  timelines), `batch.test.ts`, `image.test.ts`, `craft.test.ts` (plans; beats within a frame on synthetic tracks).
+  e2e's "editing crafts" test runs the craft tools on real media made by ffmpeg (skipped without it).
 
 ## Rules
 
@@ -43,6 +48,9 @@ npm run typecheck
   `project.lockedAccess` (required since 26.3; the fake throws otherwise) and committed as one undo step. Reads stay
   outside. Only `delete_clips` and `insert_mogrt` call `lockedAccess` themselves (callback-scoped selection, no
   transaction).
+- Rebuilding a take (remove_silence, cut_to_beat): delete without ripple, then place_clip source ranges one after
+  another from where the last really ended (frame-exact), then set_clip shift to close the gap. Ripple delete and
+  insert edits are not checked live: don't build on them yet.
 - Clip ids are positions ("V1.2"), recomputed on every call; edits return `changed(seq, tracks)` so the model has
   the new ids. Never cache track items across calls.
 - Times: the timeline in seconds, snapped with `tickAt(s, rate)`; source in/out unsnapped. Effect parameter times
@@ -160,6 +168,20 @@ insert_mogrt, uxp_docs.
 - Right after a transaction, a freshly looked-up parameter can still be "no longer valid" when the next commit
   builds its actions (set_param's keyframes landed, its interpolation commit failed). `commit` builds the actions
   again a moment later: they throw before executeTransaction, so nothing was applied (the fake: `settling`).
+- The same at the start of a command sent straight after another one (set_param right after remove_silence's
+  place_clip): its first read of the clip throws. `runCommand` (core.ts, used by the queue and the test harness)
+  runs a command again when it failed that way before committing anything (`commits` counts transactions); an error
+  after some of its changes says so. Server tools that edit in several calls (remove_silence, cut_to_beat) say what
+  was already done when a later step fails (`steps`, tools/craft.ts).
+- Dozens of add_marker calls in a few seconds jam marker creation: every createAddMarkerAction then throws "no
+  longer valid", on any sequence or clip, for tens of seconds (other edits, and editing markers, still work); it
+  clears by itself. 30 markers in ONE transaction all apply. So add_marker takes `times` (one transaction, one
+  listing) and beat_markers uses it; when markers fail anyway beat_markers still returns the times.
+- More generally, at times Premiere refuses new actions of several kinds (markers, overwrite, item in/out) for
+  seconds to a minute; clip and parameter actions kept working. No trigger found (not a count: 80 adds in a row
+  were fine later). Retries back off over ~8 s (commit, settled) and ~16 s (a whole command, `runCommand`).
+- place_clip sets the item's source in/out, places, and puts them back: when a jam broke the putting back, the item
+  kept the range and every later placement took only that. It now says so, with the edit_media call that fixes it.
 - `MogrtText` exists (getText / setText, font, size, faux styles, caps): `new ppro.MogrtText()`, setText, then
   `createKeyframe(it)` (Adobe's reference). But a Premiere text layer's Source Text (every .mogrt shipped with
   Premiere, Type tool titles) still has no value (getStartValue null, getValueAtTime throws "not supported for

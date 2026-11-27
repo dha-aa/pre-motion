@@ -249,9 +249,31 @@ async function markersOf(p: Project, a: Args): Promise<{ owner: Sequence | ClipP
 
 const markerKey = (m: Marker) => (m.guid ? m.guid.toString() : `${m.getStart().ticks}|${m.getName()}|${m.getType()}`);
 
+/**
+ * Several markers in one transaction (one undo step, all applied: seen live, 27.0, 30 at once), listed once before
+ * and once after. Adding dozens one call at a time made Premiere refuse new markers for a while ("no longer valid"
+ * on every createAddMarkerAction, any sequence, for many seconds; seen live, 27.0).
+ */
+async function addMarkers(p: Project, a: Args, owner: Sequence | ClipProjectItem, markers: Markers): Promise<Record<string, unknown>> {
+  const before = new Set(markers.getMarkers().map(markerKey));
+  const type = markerType(a.type ?? "comment");
+  const times: number[] = a.times;
+  await commit(p, `add ${times.length} markers`, () => times.map((t) => markers.createAddMarkerAction(a.name ?? "", type, tickAt(t), tickAt(a.duration ?? 0), a.comment ?? "")));
+  let added = sortedMarkers(await settled(() => ppro.Markers.getMarkers(owner))).filter((m) => !before.has(markerKey(m)));
+  if (!added.length) fail("PR_ERROR", "Premiere did not add the markers.");
+  if (a.color) {
+    const list = added;
+    await commit(p, "marker colours", () => list.map((m) => m.createSetColorByIndexAction(constant("MarkerColor", a.color))));
+    const keys = new Set(list.map(markerKey));
+    added = sortedMarkers(await settled(() => ppro.Markers.getMarkers(owner))).filter((m) => keys.has(markerKey(m)));
+  }
+  return { added: added.length, times: added.map((m) => secs(m.getStart())) };
+}
+
 commands.add_marker = async (a) => {
   const p = await activeProject();
   const { owner, markers } = await markersOf(p, a);
+  if (a.times) return addMarkers(p, a, owner, markers);
   const before = new Set(markers.getMarkers().map(markerKey));
   const type = markerType(a.type ?? "comment");
   await commit(p, "add marker", () => [markers.createAddMarkerAction(a.name ?? "", type, tickAt(a.time), tickAt(a.duration ?? 0), a.comment ?? "")]);

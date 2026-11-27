@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.0 (2026-11-27)
+
+Whole editing jobs in one call each. Built on the server from commands already checked live (place_clip ranges,
+delete without ripple, set_clip, set_param, add_marker), so they need nothing new from Premiere.
+- `remove_silence`: cuts pauses and um / uh out of a spoken take by its transcript. Keeps every word with some
+  room around it, cuts silences from `min_pause`, rebuilds the take (video and linked audio) from the kept source
+  ranges back to back, frame-exact, and closes the gap after it. `punch_in` alternates the framing to hide the
+  jump cuts; `dry_run` shows the plan. Premiere's API has no razor, so the pieces don't keep the original clip's
+  effects (the result says so).
+- `duck_music`: Volume keyframes that dip the music under speech (word timings from transcripts, else the
+  dialogue clips), with attack, release, no pumping across short pauses, and fades.
+- `beat_markers`: a music clip's tempo and beats from its file (ffmpeg; band-normalised spectral flux, so kicks
+  count as much as hi-hats and the beat isn't taken for the off-beat), as sequence markers. Within a frame on
+  synthetic tracks at 96-174 BPM.
+- `cut_to_beat`: lays shots back to back so every cut lands on a beat, each near its current length and within
+  its media; refuses to cut over other clips unless `overwrite`.
+- `animate`: push in / pull out, Ken Burns, drift (linear over the clip, so holds never freeze), punch-in, fades,
+  pop, slides, keyed from each clip's current values.
+- `reframe`: Scale and Position that fit clips to the frame by their real picture size (ffprobe): landscape into
+  vertical fills the height, `focus` keeps the subject centred without showing past the picture's edge.
+- The guide and the editing rules point to them; review_edit's fixes still name set_param where it is one call.
+
+Fixed (found live on 27.0 while testing these):
+- A command sent straight after another one could fail with "The script object is no longer valid." on its first
+  read (Premiere still settling). The plugin now runs a command again when it failed that way before changing
+  anything; when it fails after some of its changes, the error says so, so it isn't simply sent again.
+- remove_silence and cut_to_beat say what was already done when a later step fails.
+- `add_marker` takes `times`: one marker at each, in one undo step. Adding dozens of markers one call at a time
+  made Premiere refuse new markers for a while; `beat_markers` now adds all its markers at once, and still returns
+  the beat times if Premiere refuses them.
+- At times Premiere 27 refuses new edits for seconds; the plugin now waits it out (up to about 16 s) instead of
+  failing after a fraction of a second.
+- `place_clip` with in / out says when Premiere couldn't put the item's own source in/out back (every later
+  placement would take only that range), and gives the edit_media call that restores it.
+- `cut_to_beat` cuts each shot to its planned beat from where the previous one really ended: frame rounding no
+  longer drifts the later cuts off the beat, and its `end` is the real end.
+
 ## 0.5.0 (2026-11-27)
 
 The model knows which tool to use, and checks its own cut.

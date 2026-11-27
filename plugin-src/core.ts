@@ -2,7 +2,7 @@
 // The plugin is several script files (no imports) joined in order by scripts/build-plugin.ts into
 // plugin/js/main.js; test/plugin-harness.ts runs that same file in a vm with a fake Premiere.
 
-const PLUGIN_VERSION = "0.5.0";
+const PLUGIN_VERSION = "0.6.0";
 const SCAN_MS = 2000;
 const RETRY_MS = 10000;
 
@@ -68,6 +68,41 @@ function tickAt(s: number, rate?: FrameRate): TickTime {
   return rate ? t.alignToNearestFrame(rate) : t;
 }
 
+/**
+ * Waits between tries when Premiere says objects are "no longer valid". Usually that clears in well under a
+ * second after a transaction, but at times (seen live, 27.0, no trigger found: not a count of objects or markers)
+ * Premiere refuses new actions for seconds; waiting rides it out. About 8 s in all, and 16 s for a whole command.
+ */
+const BACKOFF = [60, 120, 250, 500, 1000, 2000, 4000];
+const COMMAND_BACKOFF = [100, 250, 500, 1000, 2000, 4000, 8000];
+
+/** Transactions committed so far, by any command: a command that failed before committing any changed nothing. */
+let commits = 0;
+
+/**
+ * Runs a command. Right after a transaction Premiere briefly says even freshly looked-up objects are "no longer
+ * valid" (seen live, 27.0: the first read of a command sent straight after another one). A command that failed
+ * that way before committing anything changed nothing, so it runs again a moment later. An error after some of its
+ * changes were made says so, so it isn't simply sent again (which would do them twice).
+ */
+async function runCommand(fn: (a: Args) => Promise<unknown>, args: Args): Promise<unknown> {
+  for (let i = 0; ; i++) {
+    const before = commits;
+    try {
+      return await fn(args);
+    } catch (e) {
+      const err = toErr(e);
+      const made = commits - before;
+      if (!made && i < COMMAND_BACKOFF.length && /no longer valid/i.test(err.message)) {
+        await new Promise((r) => setTimeout(r, COMMAND_BACKOFF[i]));
+        continue;
+      }
+      if (made) fail(err.code, `${err.message} (Premiere had already made ${made} change${made > 1 ? "s" : ""} for this call)`, `Part of it was done: read the result's target again (get_sequence, get_clip) before retrying. ${err.hint ?? ""}`.trim());
+      throw e;
+    }
+  }
+}
+
 /** Makes actions under the project lock (required since 26.3) and commits them as one undo step. make() may
  * return no actions: nothing to do. Right after a transaction Premiere briefly says objects are "no longer valid",
  * even freshly looked-up ones (seen live, 27.0: a parameter between two commits of set_param). That throws while
@@ -90,14 +125,15 @@ async function commit(p: Project, name: string, make: () => Action[]): Promise<v
         ok = p.executeTransaction((ca) => {
           for (const a of actions) ca.addAction(a);
         }, "MCP: " + name);
+        if (ok) commits++;
       } catch (e) {
         error = { e };
       }
     });
     if (error) {
       const e = (error as { e: unknown }).e;
-      if (!started && i < 4 && /no longer valid/i.test(toErr(e).message)) {
-        await new Promise((r) => setTimeout(r, 60 * (i + 1)));
+      if (!started && i < BACKOFF.length && /no longer valid/i.test(toErr(e).message)) {
+        await new Promise((r) => setTimeout(r, BACKOFF[i]));
         continue;
       }
       throw e;
@@ -108,14 +144,15 @@ async function commit(p: Project, name: string, make: () => Action[]): Promise<v
 }
 
 /** Runs a read again when Premiere says an object is no longer valid: right after a transaction it briefly
- * invalidates objects while it updates (seen live, 26.5; a retry a moment later succeeds). Reads only. */
+ * invalidates objects while it updates (seen live, 26.5; a retry a moment later succeeds; at times seconds later,
+ * 27.0). Reads only. */
 async function settled<T>(read: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await read();
     } catch (e) {
-      if (i >= 4 || !/no longer valid/i.test(toErr(e).message)) throw e;
-      await new Promise((r) => setTimeout(r, 60 * (i + 1)));
+      if (i >= BACKOFF.length || !/no longer valid/i.test(toErr(e).message)) throw e;
+      await new Promise((r) => setTimeout(r, BACKOFF[i]));
     }
   }
 }

@@ -144,10 +144,16 @@ export interface FakeState {
    * valid" once, even from a freshly looked-up parameter. Only with fakePremiere({ settling: true }). */
   settling?: boolean;
   stale?: boolean;
+  /** Settling, for reads: the next clip read throws once (seen live, 27.0: a command sent right after another). */
+  staleRead?: boolean;
+  /** Tests: actions (by method name) Premiere refuses with "no longer valid", however long the plugin waits. */
+  refuse?: (what: string) => boolean;
 }
 
 function guard(state: FakeState, what: string): void {
   if (!state.locked) throw new Error(`${what}: actions must be created inside project.lockedAccess`);
+  // a test can make Premiere refuse an action for good (a jam that outlasts every retry)
+  if (state.refuse?.(what)) throw new Error("The script object is no longer valid.");
 }
 
 /** A parameter action made while Premiere is still settling from the last transaction (settling mode). */
@@ -757,6 +763,10 @@ export class TrackItem {
     return TickTime.createWithSeconds(this.end);
   }
   async getInPoint() {
+    if (this.state.staleRead) {
+      this.state.staleRead = false;
+      throw new Error("The script object is no longer valid.");
+    }
     return TickTime.createWithSeconds(this.inPoint);
   }
   async getOutPoint() {
@@ -1146,7 +1156,7 @@ export class Project {
       return false;
     }
     this.state.transactions.push(name);
-    if (this.state.settling) this.state.stale = true;
+    if (this.state.settling) this.state.stale = this.state.staleRead = true;
     return true;
   }
   props = new Map<string, string>();

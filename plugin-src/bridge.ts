@@ -26,7 +26,7 @@ async function pump(): Promise<void> {
     try {
       const fn = Object.prototype.hasOwnProperty.call(commands, j.cmd) ? commands[j.cmd] : null;
       if (!fn) fail("UNSUPPORTED", `This plugin has no command ${j.cmd}.`, "The server is newer than the plugin: reload it (UXP Developer Tools > Pre Motion > Reload).");
-      reply = { type: "result", id: j.id, result: await fn(j.args || {}) };
+      reply = { type: "result", id: j.id, result: await runCommand(fn!, j.args || {}) };
     } catch (e) {
       reply = { type: "error", id: j.id, error: toErr(e) };
     }
@@ -128,7 +128,7 @@ function render(activity?: string): void {
 }
 
 if (typeof __PRE_MOTION_TEST__ !== "undefined") {
-  Object.assign(__PRE_MOTION_TEST__, { commands, toErr, scan, conns, queue, setBridgeDir: (d: string) => (bridgeDir = d), version: PLUGIN_VERSION, build: PLUGIN_BUILD });
+  Object.assign(__PRE_MOTION_TEST__, { commands, runCommand, toErr, scan, conns, queue, setBridgeDir: (d: string) => (bridgeDir = d), version: PLUGIN_VERSION, build: PLUGIN_BUILD });
 } else {
   void scan();
   setInterval(() => void scan(), SCAN_MS);

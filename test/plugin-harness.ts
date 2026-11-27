@@ -7,6 +7,8 @@ const SRC = readFileSync(new URL("../plugin/js/main.js", import.meta.url), "utf8
 
 export interface PluginInternals {
   commands: Record<string, (a: Record<string, unknown>) => Promise<any>>;
+  /** How the queue runs a command (retries one that went stale before changing anything). */
+  runCommand(fn: (a: Record<string, unknown>) => Promise<unknown>, a: Record<string, unknown>): Promise<any>;
   toErr(e: unknown): { code: string; message: string; hint?: string };
   scan(): Promise<void>;
   conns: Map<string, { ws: WebSocket | null }>;
@@ -46,7 +48,7 @@ export function loadPlugin(opts: { home?: string; build?: string; razor?: boolea
     commands[k] = async (a) => {
       let r;
       try {
-        r = await raw[k](a);
+        r = await internals.runCommand(raw[k], a);
       } catch (e) {
         throw JSON.parse(JSON.stringify(internals.toErr(e)));
       }

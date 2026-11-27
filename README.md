@@ -16,12 +16,12 @@ token, mode 0600); the plugin checks that folder every 2 s and connects to every
 Claude sessions can share one Premiere. Commands run one at a time. Every change is made inside
 `project.lockedAccess` and committed with `executeTransaction`: one tool call is one undo step in Premiere.
 
-Status: **0.5.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
+Status: **0.6.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
 Premiere (`npm test`). Run and fixed against real Premiere 26.5.2 and 27.0.0 (quirks in `CLAUDE.md`).
 
 ## Setup
 
-Needs Node 22.18+ and Premiere Pro 26.2+ (26.5 or 27.0 recommended: work area; tested live on 26.5.2 and 27.0.0).
+Needs Node 22.18+, ffmpeg (for beat_markers and reframe) and Premiere Pro 26.2+ (26.5 or 27.0 recommended: work area; tested live on 26.5.2 and 27.0.0).
 
 ```bash
 npm install
@@ -69,15 +69,21 @@ with the new ids. Times are seconds on the timeline (snapped to frames).
 | | `duplicate_clip` / `delete_clips` | Copy a clip with its effects; delete clips, optionally rippling. |
 | | `split_clip` | Razor at a time on some or all tracks (needs a Premiere whose API has razor; else says how to split by hand). |
 | | `transition` | Video transitions at clip starts / ends (default Cross Dissolve), or remove them. |
+| | `remove_silence` | Cut pauses and um / uh out of a spoken take by its transcript; rebuilds it from the kept ranges and closes the gap; optional punch-in on alternate pieces. |
+| | `cut_to_beat` | Lay shots back to back so every cut lands on a beat (Beat markers or given times). |
 | | `insert_mogrt` | Put a motion graphics template (title, lower third) on the timeline. |
 | Effects | `list_effects` | Installed video effects, audio effects, transitions. |
 | | `get_clip` | A clip's effects with their parameters' values and keyframe times (internal ones with `all`). |
 | | `apply_effect` / `remove_effect` | Add effects (video by name or match name, audio by name); remove them. |
 | | `set_param` | A value or keyframes (linear / bezier / hold) on any parameter: Motion, Opacity (blend mode by name), Volume, effects, MOGRT text. |
+| | `animate` | Ready-made moves keyed from the clip's current values: push in / pull out, Ken Burns, drift, punch-in, fades, pop, slides. |
+| | `reframe` | Fit clips to the frame by their real picture size (ffprobe), e.g. landscape into vertical, with the subject centred. |
 | | `grade` | Lumetri Color by name (exposure, temperature, tint, saturation, vibrance, faded film, vignette...), several clips in one undo step. |
 | Media | `get_item` | One item in full: interpretation (fps, pixel aspect, alpha, fields), proxy, LUTs, multicam, transcript, XMP. |
 | | `edit_media` | Subclip, relink, proxy, offline, refresh, interpret fps / pixel aspect / alpha / fields, scale to frame, input LUT, in / out. |
 | | `transcribe` | Premiere's Speech to Text: transcribe an item, get its words with source and timeline times, import a transcript. |
+| | `duck_music` | Volume keyframes that lower music under speech (transcript word timings, or the dialogue clips), with fades. |
+| | `beat_markers` | A music clip's tempo and beats (ffmpeg), as sequence markers. |
 | | `captions` | SRT / WebVTT from a clip's transcript, timed to the timeline (drag it onto the timeline for a caption track). |
 | | `metadata` | XMP and project metadata get / set, metadata fields, purge the media cache, content credentials (C2PA). |
 | Whole | `new_project` / `close_project` | Create a project; close one (only with save or discard). |

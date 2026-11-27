@@ -4,6 +4,7 @@ import type { Bridge } from "./bridge.ts";
 import { VERSION } from "./config.ts";
 import { EDIT_RULES } from "./guide.ts";
 import { adaptToolHandlers } from "./slim.ts";
+import { registerCraftTools } from "./tools/craft.ts";
 import { registerEffectTools } from "./tools/effects.ts";
 import { registerManageTools } from "./tools/manage.ts";
 import { registerMediaTools } from "./tools/media.ts";
@@ -36,6 +37,7 @@ export function createServer(bridge: Bridge): { server: McpServer; tools: string
   registerManageTools(r);
   registerOutputTools(r);
   registerReviewTools(r);
+  registerCraftTools(r);
   registerMetaTools(r);
   return { server, tools: r.names, registry: r };
 }

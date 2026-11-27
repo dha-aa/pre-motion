@@ -1,6 +1,7 @@
 // End to end without Premiere: the built server (dist/index.js) over stdio with a real MCP client, and the
 // real plugin (plugin/js/main.js, in a vm with the fake Premiere) connected to it over a real WebSocket.
 import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,12 +12,12 @@ import { decodePng } from "../src/png.ts";
 import { loadPlugin } from "./plugin-harness.ts";
 
 const EXPECTED_TOOLS = [
-  "add_marker", "app_settings", "apply_effect", "batch", "captions", "close_project", "create_bin", "create_sequence",
-  "delete_clips", "detect_scenes", "duplicate_clip", "duplicate_sequence", "edit_item", "edit_keyframes",
+  "add_marker", "animate", "app_settings", "apply_effect", "batch", "beat_markers", "captions", "close_project", "create_bin", "create_sequence",
+  "cut_to_beat", "delete_clips", "detect_scenes", "duck_music", "duplicate_clip", "duplicate_sequence", "edit_item", "edit_keyframes",
   "edit_marker", "edit_media", "encode", "export_sequence", "export_timeline", "find_presets", "get_clip",
   "get_item", "get_project", "get_sequence", "grade", "guide", "import_from", "import_media", "insert_mogrt", "list_effects",
-  "measure_frames", "metadata", "new_project", "open_project", "place_clip", "preview_frame", "properties", "remove_effect",
-  "review_edit", "run_script", "save_project", "selection", "set_clip", "set_param", "set_sequence", "set_track", "source_monitor",
+  "measure_frames", "metadata", "new_project", "open_project", "place_clip", "preview_frame", "properties", "reframe", "remove_effect",
+  "remove_silence", "review_edit", "run_script", "save_project", "selection", "set_clip", "set_param", "set_sequence", "set_track", "source_monitor",
   "split_clip", "subsequence", "transcribe", "transition", "uxp_docs", "watch_events",
 ];
 
@@ -269,5 +270,99 @@ test("run_script when enabled; an outdated plugin build is reported", async () =
   assert.deepEqual(r.json, { seqs: 0 });
   const warning = r.content.map((c) => c.text ?? "").find((t: string) => t.includes("warning"));
   assert.match(warning, /older build of the plugin/);
+  await s.close();
+});
+
+const hasFfmpeg = (() => {
+  try {
+    execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
+    execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+test("editing crafts: reframe, animate, duck_music, remove_silence, beat_markers, cut_to_beat", { skip: !hasFfmpeg && "needs ffmpeg" }, async () => {
+  const s = await startServer();
+  const p = await connected();
+  // real media, so ffprobe and beat detection read real files: a 1280x720 take, and 10 s of a 120 BPM pulse
+  const take = join(allowed, "take.mp4");
+  const music = join(allowed, "pulse.wav");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=10", "-f", "lavfi", "-i", "sine=frequency=300:duration=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-shortest", take]);
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc=0.9*sin(2*PI*60*t)*exp(-mod(t-0.25\\,0.5)*30)*gte(t\\,0.25):d=10:s=44100", music]);
+  const imp = await s.call("import_media", { paths: [take, music] });
+  const [t, m] = imp.json.items.map((i: { id: string }) => i.id);
+  await s.call("create_sequence", { name: "Vertical", width: 1080, height: 1920, fps: 30 });
+  await s.call("place_clip", { item_id: t, time: 0 });
+  await s.call("place_clip", { item_id: m, time: 0, audio_track: "A2" });
+  const val = async (clip: string, effect: string, param: string) =>
+    (await s.call("get_clip", { clip, effect })).json.effects[0].params.find((x: { name: string }) => x.name === param);
+
+  // reframe: 1280x720 into 1080x1920 fills the height (1920 / 720 = 266.67%)
+  const rf = await s.call("reframe", { focus: [0.4, 0.5] });
+  assert.equal(rf.isError, false, JSON.stringify(rf.json));
+  assert.deepEqual(rf.json.clips.map((c: any) => [c.clip, c.source, c.scale]), [["V1.1", [1280, 720], 266.67]]);
+  assert.ok(rf.json.clips[0].position[0] > 0.5, "subject left of centre: the picture moves right");
+  assert.equal((await val("V1.1", "Motion", "Scale")).value, 266.67);
+
+  // animate: a push from the current scale, linear over the clip
+  const an = await s.call("animate", { clips: ["V1.1"], move: "push_in", amount: 5 });
+  assert.equal(an.isError, false, JSON.stringify(an.json));
+  assert.deepEqual(an.json.clips[0].set[0].keyframes, [[0, 266.67], [10, 280]]);
+  assert.deepEqual((await val("V1.1", "Motion", "Scale")).keyframes, [0, 10]);
+  assert.equal((await s.call("animate", { clips: ["A1.1"], move: "fade" })).json.error.code, "BAD_ARGS");
+
+  // duck_music: the take's transcript (Hello there., 0.5-1.9 s) ducks the guessed music track A2
+  await s.call("transcribe", { action: "transcribe", item_id: t });
+  const dk = await s.call("duck_music", {});
+  assert.equal(dk.isError, false, JSON.stringify(dk.json));
+  assert.deepEqual(dk.json.speech, { tracks: ["A1"], from: { "A1.1": "transcript" } });
+  assert.deepEqual([dk.json.music[0].clip, dk.json.music[0].dips], ["A2.1", 1]);
+  const keys = (await s.call("edit_keyframes", { clip: "A2.1", effect: "Volume", param: "Level" })).json.keyframes;
+  assert.deepEqual(keys.map((k: { time: number }) => k.time), [0, 0.2, 0.5, 1.9, 2.4, 8.5, 10]);
+  assert.ok(Math.abs(keys[2].value + 15) < 0.05, "ducked 15 dB (dB to gain and back rounds)");
+
+  // beat_markers: 120 BPM from the file, markers named Beat every 2 beats (once a second), from 0.25 s
+  const bm = await s.call("beat_markers", { clip: "A2.1", every: 2 });
+  assert.equal(bm.isError, false, JSON.stringify(bm.json));
+  assert.ok(Math.abs(bm.json.bpm - 120) < 2, `bpm ${bm.json.bpm}`);
+  for (const [i, b] of bm.json.times.entries()) assert.ok(Math.abs(b - (0.25 + i)) < 1 / 30, `beat ${b}`);
+  const marked = (await s.call("get_sequence", {})).json.markers.filter((x: { name: string }) => x.name === "Beat");
+  assert.equal(marked.length, bm.json.times.length);
+
+  // remove_silence: the take keeps 0.5-1.9 s of speech (padded, on frames), the gap after it closes
+  const dry = await s.call("remove_silence", { clip: "V1.1", dry_run: true });
+  assert.deepEqual([dry.json.pieces, dry.json.linked, dry.json.ranges], [1, ["A1.1"], [[0.367, 2.033]]]);
+  assert.equal(p.state.transactions.filter((x: string) => x === "MCP: delete clips").length, 0, "dry run changed nothing");
+  // a second take after it, to see the gap close
+  await s.call("place_clip", { item_id: t, time: 10, in: 3, out: 6 });
+  const rs = await s.call("remove_silence", { clip: "V1.1", punch_in: 10 });
+  assert.equal(rs.isError, false, JSON.stringify(rs.json));
+  assert.deepEqual([rs.json.start, rs.json.end, rs.json.closed_gap.shifted], [0, 1.667, 2]);
+  const a2 = (await s.call("get_sequence", { tracks: ["A2"] })).json.tracks[0].clips;
+  assert.deepEqual(a2.map((c: any) => [c.start, c.end]), [[0, 10]], "the music under the take stays where it was");
+  const v1 = (await s.call("get_sequence", { tracks: ["V1", "A1"] })).json.tracks;
+  assert.deepEqual(v1[0].clips.map((c: any) => [c.start, c.end, c.in, c.out]), [[0, 1.667, 0.367, 2.033], [1.667, 4.667, 3, 6]]);
+  assert.deepEqual(v1[1].clips.map((c: any) => [c.start, c.end]), [[0, 1.667], [1.667, 4.667]], "linked audio rebuilt and moved too");
+  assert.match(rs.json.note, /effects on the original clip/);
+
+  // cut_to_beat: the two shots, cut on the Beat markers (every 2 beats = 0.25, 1.25, 2.25...)
+  const plan = await s.call("cut_to_beat", { clips: ["V1.1", "V1.2"], start: 0.25, dry_run: true });
+  assert.equal(plan.isError, false, JSON.stringify(plan.json));
+  // each shot ends on a Beat marker: the first (1.67 s) on the beat nearest, about 2 s on; the second keeps about 3 s
+  const beatAt = (t: number) => marked.some((x: { time: number }) => Math.abs(x.time - t) < 0.002);
+  for (const x of plan.json.shots) assert.ok(beatAt(x.start + x.length), `${x.clip} ends on a beat`);
+  assert.deepEqual(plan.json.shots.map((x: any) => Math.round(x.length)), [2, 3]);
+  assert.equal(plan.json.in_the_way, undefined);
+  const cut = await s.call("cut_to_beat", { clips: ["V1.1", "V1.2"], start: 0.25 });
+  assert.equal(cut.isError, false, JSON.stringify(cut.json));
+  const after = (await s.call("get_sequence", { tracks: ["V1"] })).json.tracks[0].clips;
+  assert.equal(after.length, 2);
+  for (const [i, c] of after.entries()) {
+    const want = plan.json.shots[i];
+    assert.ok(Math.abs(c.start - want.start) <= 1 / 30 + 0.001 && Math.abs(c.end - (want.start + want.length)) <= 1 / 30 + 0.001, `${c.id} at ${c.start}-${c.end}`);
+  }
+  assert.equal(after[1].start, after[0].end, "back to back, no seam");
   await s.close();
 });

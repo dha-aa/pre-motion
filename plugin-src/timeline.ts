@@ -44,10 +44,16 @@ commands.place_clip = async (a) => {
     ]);
   } finally {
     if (restore) {
-      // The item changed by the first transaction is no longer valid (seen live): look it up again.
+      // The item changed by the first transaction is no longer valid (seen live): look it up again. If the marks
+      // can't be put back, say so: every later placement of the item would take only that range (seen live, 27.0).
       const r = restore;
-      const again = (await clipItem(p, a.item_id)).clip;
-      await commit(p, "restore source in/out", () => [again.createSetInOutPointsAction(r[0], r[1])]);
+      try {
+        const again = await settled(async () => (await clipItem(p, a.item_id)).clip);
+        await commit(p, "restore source in/out", () => [again.createSetInOutPointsAction(r[0], r[1])]);
+      } catch (e) {
+        const was = r[0].seconds < 0 || r[1].seconds < 0 ? "none (clear_in_out)" : `${round(r[0].seconds)}-${round(r[1].seconds)} s`;
+        fail(toErr(e).code, `${toErr(e).message} Premiere could not put back ${found.item.name}'s source in/out (it had ${was}).`, `Restore them with edit_media: {"item_id":"${a.item_id}",${was.startsWith("none") ? '"clear_in_out":true' : `"in":${round(r[0].seconds)},"out":${round(r[1].seconds)}`}}.`);
+      }
     }
   }
   const placed = await clipsStartingAt(seq, [vt, at], time, rate, a.item_id);
@@ -112,6 +118,7 @@ commands.delete_clips = async (a) => {
         ok = p.executeTransaction((ca) => {
           ca.addAction(action);
         }, "MCP: delete clips");
+        if (ok) commits++;
       });
     } catch (e) {
       error = { e };
@@ -209,6 +216,7 @@ commands.insert_mogrt = async (a) => {
       items = a.path
         ? editor.insertMogrtFromPath(a.path, tickAt(time, rate), vt.index, at.index)
         : editor.insertMogrtFromLibrary(a.library, a.element, tickAt(time, rate), vt.index, at.index);
+      if (items && items.length) commits++;
     } catch (e) {
       error = { e };
     }
