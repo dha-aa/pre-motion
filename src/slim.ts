@@ -2,6 +2,7 @@
 // validates the full schemas; only the advertised JSON Schema is slimmed. And the SDK's own input-validation
 // errors are rewritten into the {error:{code,message,hint}} format every other error uses.
 import type { McpServer } from "@modelcontextprotocol/server";
+import type { Visibility } from "./visibility.ts";
 
 type Json = Record<string, unknown>;
 
@@ -79,11 +80,17 @@ export function adaptCallResult(result: unknown): unknown {
 
 /** Wraps the SDK's tools/list and tools/call handlers. Call right after new McpServer(), before registering tools
  * (McpServer installs both handlers when the first tool is registered). */
-export function adaptToolHandlers(server: McpServer): void {
+export function adaptToolHandlers(server: McpServer, vis?: Visibility, onList?: (characters: number) => void): void {
   const inner = server.server as unknown as { setRequestHandler: (method: string, handler: (...a: unknown[]) => unknown) => void };
   const set = inner.setRequestHandler.bind(inner);
+  const listed = (r: unknown) => (vis && isObj(r) && Array.isArray(r.tools) ? { ...r, tools: r.tools.filter((t: Json) => vis.listed(String(t.name))) } : r);
   inner.setRequestHandler = (method, handler) => {
-    if (method === "tools/list") return set(method, async (...a: unknown[]) => slimToolList(await handler(...a)));
+    if (method === "tools/list")
+      return set(method, async (...a: unknown[]) => {
+        const out = slimToolList(listed(await handler(...a)));
+        onList?.(JSON.stringify(out).length);
+        return out;
+      });
     if (method === "tools/call") return set(method, async (...a: unknown[]) => adaptCallResult(await handler(...a)));
     return set(method, handler);
   };

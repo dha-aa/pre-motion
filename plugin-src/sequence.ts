@@ -68,7 +68,9 @@ commands.get_sequence = async (a) => {
   const seq = await findSequence(p, a.sequence_id);
   const o = await sequenceSummary(seq);
   const end = o.duration as number;
-  const [inP, outP, pos] = await Promise.all([seq.getInPoint(), seq.getOutPoint(), seq.getPlayerPosition()]);
+  const inP = await seq.getInPoint();
+  const outP = await seq.getOutPoint();
+  const pos = await seq.getPlayerPosition();
   // Left out when they span the whole sequence (Premiere's default).
   // Unset points read as a large negative sentinel (-400000 s, seen live).
   const whole = (i: number, x: number) => i <= 0 && (x <= 0 || Math.abs(x - end) < 0.001);
@@ -179,7 +181,9 @@ commands.set_sequence = async (a) => {
     return { ...(await sequenceSummary(seq)), closed: true };
   }
   const o = await sequenceSummary(seq);
-  const [inP, outP, pos] = await Promise.all([seq.getInPoint(), seq.getOutPoint(), seq.getPlayerPosition()]);
+  const inP = await seq.getInPoint();
+  const outP = await seq.getOutPoint();
+  const pos = await seq.getPlayerPosition();
   const r: Record<string, unknown> = { ...o, playhead: secs(pos) };
   if (secs(inP) >= 0 && secs(outP) >= 0) r.in_out = [secs(inP), secs(outP)];
   return r;
@@ -254,18 +258,20 @@ const markerKey = (m: Marker) => (m.guid ? m.guid.toString() : `${m.getStart().t
  * and once after. Adding dozens one call at a time made Premiere refuse new markers for a while ("no longer valid"
  * on every createAddMarkerAction, any sequence, for many seconds; seen live, 27.0).
  */
-async function addMarkers(p: Project, a: Args, owner: Sequence | ClipProjectItem, markers: Markers): Promise<Record<string, unknown>> {
+async function addMarkers(p: Project, a: Args, markers: Markers): Promise<Record<string, unknown>> {
   const before = new Set(markers.getMarkers().map(markerKey));
   const type = markerType(a.type ?? "comment");
   const times: number[] = a.times;
   await commit(p, `add ${times.length} markers`, () => times.map((t) => markers.createAddMarkerAction(a.name ?? "", type, tickAt(t), tickAt(a.duration ?? 0), a.comment ?? "")));
-  let added = sortedMarkers(await settled(() => ppro.Markers.getMarkers(owner))).filter((m) => !before.has(markerKey(m)));
+  // the owner (a sequence) can be no longer valid after the transaction (seen live, 27.0): look it up again
+  const fresh = async () => (await markersOf(p, a)).markers;
+  let added = sortedMarkers(await settled(fresh)).filter((m) => !before.has(markerKey(m)));
   if (!added.length) fail("PR_ERROR", "Premiere did not add the markers.");
   if (a.color) {
     const list = added;
     await commit(p, "marker colours", () => list.map((m) => m.createSetColorByIndexAction(constant("MarkerColor", a.color))));
     const keys = new Set(list.map(markerKey));
-    added = sortedMarkers(await settled(() => ppro.Markers.getMarkers(owner))).filter((m) => keys.has(markerKey(m)));
+    added = sortedMarkers(await settled(fresh)).filter((m) => keys.has(markerKey(m)));
   }
   return { added: added.length, times: added.map((m) => secs(m.getStart())) };
 }
@@ -273,7 +279,7 @@ async function addMarkers(p: Project, a: Args, owner: Sequence | ClipProjectItem
 commands.add_marker = async (a) => {
   const p = await activeProject();
   const { owner, markers } = await markersOf(p, a);
-  if (a.times) return addMarkers(p, a, owner, markers);
+  if (a.times) return addMarkers(p, a, markers);
   const before = new Set(markers.getMarkers().map(markerKey));
   const type = markerType(a.type ?? "comment");
   await commit(p, "add marker", () => [markers.createAddMarkerAction(a.name ?? "", type, tickAt(a.time), tickAt(a.duration ?? 0), a.comment ?? "")]);

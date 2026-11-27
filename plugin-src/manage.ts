@@ -34,7 +34,7 @@ commands.import_from = async (a) => {
   }
   if (!ok) fail("PR_ERROR", `Premiere did not import from ${a.path}.`, a.kind === "ae_comps" ? "After Effects must be installed (app_settings shows it)." : "Check the sequence ids (get_project in that project).");
   const sequences = (await p.getSequences()).filter((s) => !before.has(s.guid.toString())).map((s) => ({ id: s.guid.toString(), name: s.name }));
-  const items = await Promise.all((await root.getItems()).filter((i) => !beforeItems.has(i.getId())).map(async (i) => itemInfo(i, await kindOf(i))));
+  const items = await inOrder((await root.getItems()).filter((i) => !beforeItems.has(i.getId())), async (i) => itemInfo(i, await kindOf(i)));
   return { sequences, items };
 };
 
@@ -102,7 +102,7 @@ commands.selection = async (a) => {
   if (a.clear) await seq.clearSelection();
   if (a.select) selectClips(seq, await findClips(seq, a.select));
   const items = await (await seq.getSelection()).getTrackItems();
-  const clips = (await Promise.all(items.map((i) => idOf(seq, i)))).filter(Boolean);
+  const clips = (await inOrder(items, (i) => idOf(seq, i))).filter(Boolean);
   const panel = await maybe(async () => (await ppro.ProjectUtils.getSelection(p)).getItems());
   return { clips, project_items: (panel ?? []).map((i) => ({ id: i.getId(), name: i.name })) };
 };

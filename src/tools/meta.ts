@@ -17,7 +17,7 @@ const MAX_STEPS = 50;
 const REF = /^\$(\d+|[A-Za-z_]\w*)((?:\.[\w-]+)*)$/;
 const NAME = /^[A-Za-z_]\w*$/;
 /** Not steps: run_script stays a deliberate call; open / new / close project would leave later steps elsewhere. */
-const NOT_IN_BATCH = new Set(["run_script", "open_project", "new_project", "close_project", "preview_frame", "batch", "guide"]);
+const NOT_IN_BATCH = new Set(["run_script", "open_project", "new_project", "close_project", "preview_frame", "batch", "guide", "load_tools"]);
 const LITERAL = 'Text that starts with "$" is written "$$" ("$$99").';
 
 /** Step names declared with as, to their 1-based step number. */

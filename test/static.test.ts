@@ -62,3 +62,41 @@ test("preset folders: the newest installed Premiere and Media Encoder, found by 
   ]);
   assert.deepEqual(defaultPresetDirs(join(apps, "missing"), "/home/u"), [join("/home/u", "Documents", "Adobe")]);
 });
+
+test("close_project's path check: the same file through a symlink is the same project (macOS /var is /private/var)", async () => {
+  const { mkdtempSync, symlinkSync, writeFileSync, realpathSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { samePath } = await import("../src/tools/manage.ts");
+  const real = realpathSync(mkdtempSync(join(tmpdir(), "prm-same-")));
+  writeFileSync(join(real, "a.prproj"), "");
+  writeFileSync(join(real, "b.prproj"), "");
+  const link = join(real, "..", `${real.split("/").pop()}-link`);
+  symlinkSync(real, link);
+  assert.ok(samePath(join(link, "a.prproj"), join(real, "a.prproj")));
+  assert.ok(!samePath(join(link, "a.prproj"), join(real, "b.prproj")));
+  assert.ok(samePath("/nowhere/x/../y.prproj", "/nowhere/y.prproj"), "files that don't exist compare resolved");
+});
+
+test("the plugin sends Premiere one request at a time (no Promise.all: concurrent requests crashed Premiere 27)", () => {
+  for (const f of dir("plugin-src")) {
+    const code = read("plugin-src/" + f).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    assert.doesNotMatch(code, /Promise\.all/, f);
+  }
+});
+
+test("token meter: text at about 3.6 characters a token, images by their size", async () => {
+  const { Usage, imageTokens, short } = await import("../src/usage.ts");
+  const { encodePng } = await import("../src/image.ts");
+  const png = encodePng({ width: 750, height: 100, rgb: new Uint8Array(750 * 100 * 3) }).toString("base64");
+  assert.equal(imageTokens(png), 100);
+  assert.equal(imageTokens("not a png"), 0);
+  const u = new Usage();
+  const seen: number[] = [];
+  u.onChange = (t) => seen.push(t.tokens);
+  u.result([{ type: "text", text: "x".repeat(36) }, { type: "image", data: png }]);
+  u.result([{ type: "text", text: "{}" }]);
+  assert.deepEqual(u.totals, { calls: 2, tokens: 111, list_tokens: 0 });
+  assert.deepEqual(seen, [110, 111]);
+  assert.deepEqual([short(950), short(12345), short(2_500_000)], ["950", "12.3k", "2.5M"]);
+});

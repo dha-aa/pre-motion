@@ -27,6 +27,7 @@ export const TOOL_MAP: [area: string, rows: [tool: string, use: string][]][] = [
     ["guide", "this map, and how-tos with checked example calls by topic (no Premiere needed)"],
     ["get_project", "the project's sequences and bin tree with ids: call it first"],
     ["batch", 'several steps in one call; name a step with as and pass "$name.path" (or "$2.path") from its result'],
+    ["load_tools", "list the tools your client doesn't list yet (named in the instructions)"],
     ["uxp_docs", "Adobe's Premiere UXP reference, before writing run_script code"],
     ["run_script", "raw UXP JavaScript; last resort when no tool covers it, off unless PRE_MOTION_ALLOW_SCRIPT=1"],
   ]],

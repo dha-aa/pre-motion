@@ -399,7 +399,16 @@ export function registerCraftTools(r: ToolRegistry): void {
       try {
         await r.call("add_marker", { sequence_id: sid, times, name: "Beat", color: a.color }, signal);
       } catch (e) {
-        return { ...out, markers_failed: toErrorBody(e).message, note: "No markers were added: pass these times to cut_to_beat as beats, or run beat_markers again in a minute." };
+        const b = toErrorBody(e);
+        // after part of the change Premiere may have added the markers and failed only reading them back
+        const partly = /had already made/.test(b.message);
+        return {
+          ...out,
+          markers_failed: b.message,
+          note: partly
+            ? "Premiere may have added the markers and failed reading them back: check get_sequence's markers before adding them again. cut_to_beat also takes these times as beats."
+            : "No markers were added: pass these times to cut_to_beat as beats, or run beat_markers again in a minute.",
+        };
       }
       return { ...out, markers: "Beat" };
     },

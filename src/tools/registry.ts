@@ -6,6 +6,7 @@ import type * as z from "zod/v4";
 import type { Bridge } from "../bridge.ts";
 import { CHARACTER_LIMIT } from "../config.ts";
 import { ToolError, toErrorBody } from "../errors.ts";
+import { Usage } from "../usage.ts";
 
 export interface Image {
   data: string;
@@ -78,10 +79,13 @@ export class ToolRegistry {
   readonly runs = new Map<string, (args: unknown, signal?: AbortSignal) => Promise<unknown>>();
   private readonly server: McpServer;
   private readonly bridge: Bridge;
+  /** The token meter (src/usage.ts): every result is counted; the panel shows the totals. */
+  readonly usage = new Usage();
 
   constructor(server: McpServer, bridge: Bridge) {
     this.server = server;
     this.bridge = bridge;
+    this.usage.onChange = (t) => bridge.notify?.({ type: "usage", ...t });
   }
 
   /** A tool with server-side logic. */
@@ -118,6 +122,7 @@ export class ToolRegistry {
   private warn(r: Result): Result {
     const w = this.bridge.warning();
     if (w) r.content.push({ type: "text", text: JSON.stringify({ warning: w }) });
+    this.usage.result(r.content);
     return r;
   }
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.8.0 (2026-11-27)
+
+Install, check, test live, and pay less per request.
+- `scripts/install.sh` (macOS): builds, checks the server starts, packages the plugin (.ccx) and registers the
+  server with Claude Desktop and Claude Code (user scope; `PRE_MOTION_REGISTER=0` skips it; Claude Desktop's config
+  keeps every other server and setting). `--install-plugin` tries Adobe's plugin installer. `INSTALL.md` for agents.
+- `scripts/check.ts [--premiere]`: the server starts, ffmpeg / ffprobe are found, the plugin is connected and up to
+  date; it names the step still missing.
+- `npm run test:live` (`test/live/run.ts`): every live check against real Premiere, in a throwaway project closed
+  without saving: planted faults found by review_edit, previews, batch, keyframes after trims, markers, the editing
+  crafts, cuts on beats, reframing, ducking, export and delivery, title text, item marks left as they were.
+- Tool listing by client: Claude Code (which loads definitions only when used) gets all 60 tools; other clients get
+  the 42 an edit needs, about 4,600 tokens less per request, with the rest named in the instructions and listed by
+  `load_tools` (a batch step can use them anyway). `PRE_MOTION_TOOLS=all | core` overrides.
+- The token meter: the panel shows roughly how many tokens pre-motion's results have cost this session.
+- `docs/troubleshooting.md`, `docs/development.md`, `CONTRIBUTING.md`; a docs test (links, the README's tool
+  table against the server, every setting documented); CI (Linux and macOS, with ffmpeg).
+
+Fixed (found by the live tests on Premiere 27.0):
+- Premiere 27 crashed once under heavy scripting (an invalid access in its scripting layer while handing a result
+  back). The plugin now sends Premiere one request at a time (it used to read every clip's properties at once).
+- `close_project` refused to close a project in macOS's temp folder: Premiere reports /private/var/..., the path
+  given was /var/... Paths are now compared with symlinks resolved.
+- `add_marker` with `times` looks the sequence up again before reading the new markers back (the old object could
+  be gone after the change); `beat_markers` no longer says no markers were added when Premiere added them and only
+  failed reading them back.
+
 ## 0.7.0 (2026-11-27)
 
 Every export is checked, and can be delivered ready to post.

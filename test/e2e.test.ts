@@ -53,7 +53,7 @@ interface Server {
   close(): Promise<void>;
 }
 
-async function startServer(env: Record<string, string> = {}): Promise<Server> {
+async function startServer(env: Record<string, string> = {}, clientName = "e2e"): Promise<Server> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["dist/index.js"],
@@ -68,11 +68,12 @@ async function startServer(env: Record<string, string> = {}): Promise<Server> {
       PRE_MOTION_DOCS_TREE_URL: "http://127.0.0.1:9/tree",
       PRE_MOTION_DOCS_RAW_URL: "http://127.0.0.1:9",
       PRE_MOTION_DOCS_DIR: join(root, "docs-cache"),
+      PRE_MOTION_TOOLS: "all",
       ...env,
     },
     stderr: "pipe",
   });
-  const client = new Client({ name: "e2e", version: "1.0.0" });
+  const client = new Client({ name: clientName, version: "1.0.0" });
   await client.connect(transport);
   const pid = transport.pid!;
   // The bridge file is written before stdio is served, so it exists once connected.
@@ -275,6 +276,10 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal(await code("close_project", { path: "/projects/Test.prproj" }), "BAD_ARGS");
   assert.equal(p.current()!.closed, false, "nothing was closed");
   assert.equal(await code("app_settings", { scratch_disks: { auto_save: "my_documents" } }), undefined, "one scratch disk at a time");
+  // the token meter reached the panel over the bridge
+  await until(() => [...p.plugin.usage.values()].some((u) => u.calls > 20), "usage in the panel");
+  const meter = [...p.plugin.usage.values()].find((u) => u.calls > 20)!;
+  assert.ok(meter.tokens > 1000, `~${meter.tokens} tokens`);
   await s.close();
 });
 
@@ -380,4 +385,31 @@ test("editing crafts: reframe, animate, duck_music, remove_silence, beat_markers
   assert.equal((await s.call("check_export", { path: join(allowed, "nope.mp4") })).json.error.code, "NOT_FOUND");
   assert.equal((await s.call("check_export", { path: "/etc/hosts" })).json.error.code, "FORBIDDEN");
   await s.close();
+});
+
+test("tool listing: other clients get the core and the rest by name; Claude Code gets everything", async () => {
+  const desktop = await startServer({ PRE_MOTION_TOOLS: "" }, "claude-ai");
+  const listed = (await desktop.client.listTools()).tools.map((t) => t.name);
+  for (const t of ["get_item", "watch_events", "run_script", "app_settings"]) assert.ok(!listed.includes(t), `${t} not listed`);
+  for (const t of ["guide", "place_clip", "remove_silence", "transcribe", "captions", "load_tools"]) assert.ok(listed.includes(t), `${t} listed`);
+  assert.match(desktop.client.getInstructions() ?? "", /More tools, not listed.*get_item.*watch_events.*load_tools lists them/s);
+  // a hidden tool still runs when called (as a batch step would)
+  assert.equal((await desktop.call("uxp_docs", {})).json.error.code, "BAD_ARGS");
+  const loaded = await desktop.call("load_tools", { tools: ["get_item", "watch_events"] });
+  assert.deepEqual(loaded.json.listed, ["get_item", "watch_events"]);
+  const now = (await desktop.client.listTools()).tools.map((t) => t.name);
+  assert.ok(now.includes("get_item") && now.includes("watch_events") && !now.includes("run_script"));
+  assert.equal((await desktop.call("load_tools", { tools: ["nope"] })).json.error.code, "NOT_FOUND");
+  await desktop.call("load_tools", {});
+  assert.ok(!(await desktop.client.listTools()).tools.some((t) => t.name === "load_tools"), "load_tools goes once nothing is hidden");
+  const small = JSON.stringify(listed).length;
+  await desktop.close();
+
+  const code = await startServer({ PRE_MOTION_TOOLS: "" }, "claude-code");
+  const all = (await code.client.listTools()).tools;
+  assert.deepEqual(all.map((t) => t.name).sort(), EXPECTED_TOOLS);
+  assert.doesNotMatch(code.client.getInstructions() ?? "", /More tools, not listed/);
+  console.error(`tools/list for other clients: ${listed.length} tools; for Claude Code: ${all.length}`);
+  void small;
+  await code.close();
 });

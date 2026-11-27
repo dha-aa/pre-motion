@@ -3,8 +3,8 @@
 commands.get_project = async (a) => {
   const p = await activeProject();
   const active = await p.getActiveSequence().catch(() => null);
-  const sequences = await Promise.all(
-    (await p.getSequences()).map(async (s) => {
+  const sequences = await inOrder(
+    await p.getSequences(), async (s) => {
       const o: Record<string, unknown> = { id: s.guid.toString(), name: s.name };
       try {
         o.item_id = (await s.getProjectItem()).getId();
@@ -13,7 +13,7 @@ commands.get_project = async (a) => {
       }
       if (active && active.guid.toString() === o.id) o.active = true;
       return o;
-    }),
+    },
   );
   const o: Record<string, unknown> = { name: p.name, path: p.path, premiere: uxp.host.version, sequences };
   const ins = await p.getInsertionBin().catch(() => null);
@@ -51,7 +51,7 @@ commands.import_media = async (a) => {
   if (!added.length) {
     fail("PR_ERROR", `Premiere imported nothing${ok ? "" : " (it reported a failure)"}.`, "Check the files exist and are a format Premiere reads; an item already in the bin is not imported twice.");
   }
-  const items = await Promise.all(added.map(async (i) => itemInfo(i, await kindOf(i))));
+  const items = await inOrder(added, async (i) => itemInfo(i, await kindOf(i)));
   return added.length < a.paths.length ? { items, note: `${a.paths.length - added.length} file(s) were not imported (unreadable, or a duplicate).` } : { items };
 };
 

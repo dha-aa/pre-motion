@@ -68,7 +68,7 @@ commands.set_clip = async (a) => {
   const clips = await findClips(seq, a.clips);
   // Source points move by whole frames from where they are, in exact ticks: seconds like 4.667 land a fraction of a
   // frame off, leaving sub-frame gaps (black frames) and overlaps (transitions refused) at the cut (seen live).
-  const marks = await Promise.all(clips.map(async (c) => ({ in: await c.item.getInPoint(), out: await c.item.getOutPoint() })));
+  const marks = await inOrder(clips, async (c) => ({ in: await c.item.getInPoint(), out: await c.item.getOutPoint() }));
   const byFrames = (cur: TickTime, target: number) =>
     ppro.TickTime.createWithTicks(String(cur.ticksNumber + Math.round((target - cur.seconds) * rate.value) * rate.ticksPerFrame));
   await commit(p, "set clip", () => {

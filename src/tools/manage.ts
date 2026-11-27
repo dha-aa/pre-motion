@@ -1,5 +1,7 @@
 // Projects and sequences as wholes, selection, scene detection, encoding and interchange, Source Monitor,
 // properties, app settings and events.
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import * as z from "zod/v4";
 import { ALLOWED_DIRS, EXPORT_TIMEOUT_MS } from "../config.ts";
 import { ToolError } from "../errors.ts";
@@ -9,6 +11,21 @@ import { clipIds, itemId, seconds, sequenceId } from "./schemas.ts";
 
 const filePath = z.string().min(1).describe("Absolute file path");
 const allowed = (p: string) => assertAllowed(p, ALLOWED_DIRS);
+
+/**
+ * Whether two paths name the same file: symlinks resolved (macOS's temp folder /var is /private/var, and Premiere
+ * reports the resolved path: seen live) and, through the file system, letter case where it doesn't matter.
+ */
+export function samePath(a: string, b: string): boolean {
+  const real = (p: string) => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  return real(a) === real(b);
+}
 
 export function registerManageTools(r: ToolRegistry): void {
   r.bridged(
@@ -38,7 +55,7 @@ export function registerManageTools(r: ToolRegistry): void {
       // Checked right before closing: the active project is whichever the user last clicked, not the one a model
       // opened (a discard once closed the wrong project).
       const active = (await r.call("get_project", { depth: 0 }, signal)) as { path?: string };
-      if (active.path !== a.path) {
+      if (!active.path || !samePath(active.path, a.path)) {
         throw new ToolError("BAD_ARGS", `Not closed: the active project is ${active.path}, not ${a.path}.`, "Ask the user which project to close, or open_project the one to close first.");
       }
       return r.call("close_project", { save: a.save, discard: a.discard }, signal);

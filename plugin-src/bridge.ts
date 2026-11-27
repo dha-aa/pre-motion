@@ -11,6 +11,9 @@ interface Job {
 }
 
 const queue: Job[] = [];
+/** Each server's token meter: calls and estimated tokens of their results. */
+const usage = new Map<WebSocket, { calls: number; tokens: number }>();
+const kilo = (n: number) => (n < 1000 ? String(n) : `${Math.round(n / 100) / 10}k`);
 let running = false;
 let lastCommand = "";
 
@@ -60,6 +63,11 @@ function onMessage(ws: WebSocket, text: string): void {
     void pump();
   } else if (m.type === "cancel") {
     for (const j of queue) if (j.ws === ws && j.id === m.id) j.cancelled = true;
+  } else if (m.type === "usage") {
+    // the token meter: each server's estimate of what it sent the model
+    const u = m as { calls?: number; tokens?: number };
+    usage.set(ws, { calls: u.calls ?? 0, tokens: u.tokens ?? 0 });
+    render();
   }
 }
 
@@ -125,10 +133,21 @@ function render(activity?: string): void {
   if (detail) {
     detail.textContent = scanError ? "Can't read " + bridgeDir + ": " + scanError : activity || (lastCommand ? "Last: " + lastCommand : "v" + PLUGIN_VERSION);
   }
+  const meter = document.getElementById("usage");
+  if (meter) {
+    let calls = 0;
+    let tokens = 0;
+    for (const [ws, u] of usage) {
+      if (ws.readyState !== 1) continue;
+      calls += u.calls;
+      tokens += u.tokens;
+    }
+    meter.textContent = calls ? `~${kilo(tokens)} tokens in ${calls} call${calls > 1 ? "s" : ""}` : "";
+  }
 }
 
 if (typeof __PRE_MOTION_TEST__ !== "undefined") {
-  Object.assign(__PRE_MOTION_TEST__, { commands, runCommand, toErr, scan, conns, queue, setBridgeDir: (d: string) => (bridgeDir = d), version: PLUGIN_VERSION, build: PLUGIN_BUILD });
+  Object.assign(__PRE_MOTION_TEST__, { commands, runCommand, toErr, scan, conns, queue, usage, setBridgeDir: (d: string) => (bridgeDir = d), version: PLUGIN_VERSION, build: PLUGIN_BUILD });
 } else {
   void scan();
   setInterval(() => void scan(), SCAN_MS);

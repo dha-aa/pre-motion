@@ -2,7 +2,7 @@
 // The plugin is several script files (no imports) joined in order by scripts/build-plugin.ts into
 // plugin/js/main.js; test/plugin-harness.ts runs that same file in a vm with a fake Premiere.
 
-const PLUGIN_VERSION = "0.7.0";
+const PLUGIN_VERSION = "0.8.0";
 const SCAN_MS = 2000;
 const RETRY_MS = 10000;
 
@@ -194,10 +194,22 @@ async function getTrack(seq: Sequence, t: TrackRef): Promise<Track> {
   return t.kind === "V" ? seq.getVideoTrack(t.index) : seq.getAudioTrack(t.index);
 }
 
+/**
+ * Maps over a list one Premiere request at a time, never several at once. Premiere 27 crashed (seen live: an
+ * invalid access in its scripting layer while handing a request's result back, dvascripting ProcessPromiseQueue)
+ * under heavy scripting with many requests in flight; Promise.all over Premiere calls is not used in the plugin
+ * (static test).
+ */
+async function inOrder<T, U>(list: readonly T[], f: (x: T, i: number) => Promise<U>): Promise<U[]> {
+  const out: U[] = [];
+  for (const [i, x] of list.entries()) out.push(await f(x, i));
+  return out;
+}
+
 /** A track's clips left to right, with their timeline span. */
 async function trackClips(track: Track, t: TrackRef): Promise<ClipAt[]> {
   const items = track.getTrackItems(C.TrackItemType.CLIP, false) as Clip[];
-  const spans = await Promise.all(items.map(async (item) => ({ item, start: secs(await item.getStartTime()), end: secs(await item.getEndTime()) })));
+  const spans = await inOrder(items, async (item) => ({ item, start: secs(await item.getStartTime()), end: secs(await item.getEndTime()) }));
   spans.sort((a, b) => a.start - b.start || a.end - b.end);
   return spans.map((s, i) => ({ ...s, id: `${t.kind}${t.index + 1}.${i + 1}`, track: t }));
 }
@@ -224,17 +236,15 @@ async function findClips(seq: Sequence, ids: string[]): Promise<ClipAt[]> {
 
 async function clipInfo(c: ClipAt): Promise<Record<string, unknown>> {
   const it = c.item;
-  const [name, inP, outP, speed, disabled, selected, adjustment, reversed, item] = await Promise.all([
-    it.getName(),
-    it.getInPoint(),
-    it.getOutPoint(),
-    it.getSpeed(),
-    it.isDisabled(),
-    it.getIsSelected(),
-    it.isAdjustmentLayer().catch(() => false),
-    it.isSpeedReversed().catch(() => 0),
-    it.getProjectItem().catch(() => null),
-  ]);
+  const name = await it.getName();
+  const inP = await it.getInPoint();
+  const outP = await it.getOutPoint();
+  const speed = await it.getSpeed();
+  const disabled = await it.isDisabled();
+  const selected = await it.getIsSelected();
+  const adjustment = await it.isAdjustmentLayer().catch(() => false);
+  const reversed = await it.isSpeedReversed().catch(() => 0);
+  const item = await it.getProjectItem().catch(() => null);
   const o: Record<string, unknown> = { id: c.id, name, start: c.start, end: c.end, in: secs(inP), out: secs(outP) };
   if (item) o.item_id = item.getId();
   if (Math.abs(speed - 1) > 1e-6) o.speed = round(speed, 1000);
@@ -260,7 +270,7 @@ async function listTracks(seq: Sequence, only?: TrackRef[], from?: number, to?: 
     if (track.name && track.name !== `${t.kind === "V" ? "Video" : "Audio"} ${t.index + 1}`) o.name = track.name;
     if (await track.isMuted()) o.muted = true;
     const clips = (await trackClips(track, t)).filter((c) => (from === undefined || c.end > from) && (to === undefined || c.start < to));
-    o.clips = await Promise.all(clips.map(clipInfo));
+    o.clips = await inOrder(clips, clipInfo);
     if (t.kind === "V") {
       // Transitions come back as null items (seen live, 26.5): only their number is known.
       const n = track.getTrackItems(C.TrackItemType.TRANSITION, false).length;

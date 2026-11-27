@@ -22,6 +22,8 @@ export interface Bridge {
   /** Something the model should know about the connection (an outdated plugin), or undefined. */
   warning(): string | undefined;
   close(): Promise<void>;
+  /** A message to the panel that needs no answer (the token meter); dropped while the plugin isn't connected. */
+  notify?(msg: Record<string, unknown>): void;
 }
 
 export interface WsBridgeOptions {
@@ -169,6 +171,10 @@ export class WsBridge implements Bridge {
       const e = toErrorBody(msg.error);
       p.reject(new ToolError(e.code, e.message, e.hint));
     }
+  }
+
+  notify(msg: Record<string, unknown>): void {
+    if (this.socket && this.socket.readyState === this.socket.OPEN) this.socket.send(JSON.stringify(msg));
   }
 
   warning(): string | undefined {

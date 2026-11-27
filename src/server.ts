@@ -1,5 +1,6 @@
 // createServer(bridge): one McpServer with every tool registered.
 import { McpServer } from "@modelcontextprotocol/server";
+import { ToolError } from "./errors.ts";
 import type { Bridge } from "./bridge.ts";
 import { VERSION } from "./config.ts";
 import { EDIT_RULES } from "./guide.ts";
@@ -15,6 +16,8 @@ import { ToolRegistry } from "./tools/registry.ts";
 import { registerReviewTools } from "./tools/review.ts";
 import { registerSequenceTools } from "./tools/sequence.ts";
 import { registerTimelineTools } from "./tools/timeline.ts";
+import { Visibility } from "./visibility.ts";
+import * as z from "zod/v4";
 
 export const SERVER_INSTRUCTIONS = `Controls a live Adobe Premiere Pro through its UXP panel (Window > UXP Plugins > Pre Motion).
 First call guide (no Premiere needed): which tool does each job, with checked example calls; read an area's topic before using it. Then get_project (sequences and project items with ids) and get_sequence (tracks and clips). sequence_id defaults to the active sequence.
@@ -27,8 +30,12 @@ Errors are {error:{code,message,hint}}: follow the hint. run_script is a last re
 
 export function createServer(bridge: Bridge): { server: McpServer; tools: string[]; registry: ToolRegistry } {
   const server = new McpServer({ name: "pre-motion", version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
-  adaptToolHandlers(server);
+  const vis = new Visibility();
+  vis.clientName = () => server.server.getClientVersion()?.name;
+  let onList: (n: number) => void = () => {};
+  adaptToolHandlers(server, vis, (n) => onList(n));
   const r = new ToolRegistry(server, bridge);
+  onList = (n) => r.usage.list(n);
   registerProjectTools(r);
   registerSequenceTools(r);
   registerTimelineTools(r);
@@ -39,5 +46,45 @@ export function createServer(bridge: Bridge): { server: McpServer; tools: string
   registerReviewTools(r);
   registerCraftTools(r);
   registerMetaTools(r);
+  registerLoadTools(r, vis, server);
+  noteHiddenTools(server, vis);
   return { server, tools: r.names, registry: r };
+}
+
+function registerLoadTools(r: ToolRegistry, vis: Visibility, server: McpServer): void {
+  r.tool(
+    "load_tools",
+    {
+      title: "Load tools",
+      description: "Lists tools this client doesn't list yet (named in the instructions), so their arguments show: pass their names, or none for all. A batch step can use them without this.",
+      readOnly: true,
+      idempotent: true,
+    },
+    z.strictObject({ tools: z.array(z.string().min(1)).max(40).optional() }),
+    async (a) => {
+      const want = a.tools ?? vis.hidden();
+      const unknown = want.filter((t) => !r.schemas.has(t));
+      if (unknown.length) throw new ToolError("NOT_FOUND", `No tool ${unknown.join(", ")}.`, `Not listed yet: ${vis.hidden().join(", ") || "none"}.`);
+      const added = want.filter((t) => !vis.listed(t));
+      for (const t of added) vis.shown.add(t);
+      if (added.length) await server.sendToolListChanged();
+      return { listed: added, ...(added.length ? { note: "If they don't show yet, use them as batch steps." } : {}) };
+    },
+  );
+}
+
+/** While tools are hidden, the instructions name them (a few hundred characters instead of their definitions). */
+function noteHiddenTools(server: McpServer, vis: Visibility): void {
+  type InitHandler = (request: { params?: { clientInfo?: { name?: string } } }, extra: unknown) => Promise<{ instructions?: string }>;
+  const handlers = (server.server as unknown as { _requestHandlers?: Map<string, InitHandler> })._requestHandlers;
+  const original = handlers?.get("initialize");
+  if (!handlers || !original) return;
+  handlers.set("initialize", async (request, extra) => {
+    const res = await original(request, extra);
+    const name = request.params?.clientInfo?.name;
+    vis.clientName = () => name;
+    const note = vis.note();
+    if (note) res.instructions = (res.instructions ?? SERVER_INSTRUCTIONS) + note;
+    return res;
+  });
 }

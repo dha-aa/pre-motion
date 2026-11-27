@@ -7,6 +7,7 @@ MCP server driving a live Premiere Pro through a UXP plugin. Architecture, setup
 ```bash
 npm run build     # src/ -> dist/ (server), plugin-src/ -> plugin/js/main.js (plugin)
 npm test          # build + node --test test/*.test.ts
+npm run test:live # build + test/live/run.ts: every live check against real Premiere (throwaway project)
 npm run typecheck
 ```
 
@@ -21,7 +22,12 @@ npm run typecheck
   data) · `src/image.ts` contact sheets (PNG encode with node:zlib) · `src/craft.ts` the plans behind the editing
   tools (kept ranges, duck keys, moves, reframe, beat cuts; pure) · `src/beats.ts` beat detection (ffmpeg decode,
   band-normalised spectral flux, tempo, beat tracking) · `src/check.ts` export checks and delivery (ffmpeg;
-  ported from ae-motion).
+  ported from ae-motion) · `src/visibility.ts` which tools tools/list shows (Claude Code all; other clients the
+  core, the rest named in the instructions and listed by load_tools) · `src/usage.ts` the token meter (results and
+  the tool list, sent to the panel as `usage` messages).
+- `scripts/`: `install.sh` (build, check, package, register), `register.ts` (Claude Desktop / Claude Code),
+  `check.ts [--premiere]`, `client.ts` (stdio client for scripts and the live tests), `call.ts`, `build-plugin.ts`,
+  `package-plugin.ts`. `test/live/run.ts`: the live tests (`npm run test:live`).
 - `src/tools/registry.ts` `ToolRegistry.bridged` / `.tool`; every tool's schema and handler are kept by name
   (`schemas`, `runs`) for `batch` and the guide test. `bridged`'s `finish` adds to the plugin's result.
   Tools by group: `project`, `sequence`, `timeline`, `effects` (grade too), `output` (measure_frames: `src/png.ts`
@@ -43,6 +49,8 @@ npm run typecheck
 
 ## Rules
 
+- Docs: `README.md` (users), `INSTALL.md` (agents installing it), `docs/troubleshooting.md`, `docs/development.md`,
+  `CONTRIBUTING.md`; `test/docs.test.ts` checks links, the README tool table and the settings table.
 - Adding a tool: a schema in `src/tools/`, a command of the same name in `plugin-src/` (bridged tools), tests,
   `EXPECTED_TOOLS` in `test/e2e.test.ts`, a row in `TOOL_MAP` (`src/guide.ts`; test/guide.test.ts fails without
   it), the README table and a CHANGELOG line. Example calls in the guide are checked against the schemas.
@@ -59,6 +67,9 @@ npm run typecheck
   go through `paramTime` / `timelineTime` (effects.ts).
 - Constants by name through `constant(group, name)`, never numbers.
 - Plugin errors are `fail(code, message, hint)`; path arguments are checked on the server (`assertAllowed`).
+- The plugin sends Premiere one request at a time (`inOrder`, core.ts; no `Promise.all`, static test): Premiere 27
+  crashed under heavy scripting with many requests in flight (see below).
+- After changing plugin-src/: `npm run test:live` (needs Premiere, the panel open, ffmpeg; macOS for speech).
 - Results leave out defaults; destructive results say what went.
 - One version in `package.json`, `plugin/manifest.json` and `PLUGIN_VERSION` (static test).
 - When real Premiere behaves differently from `test/fake-ppro.ts`, fix the fake first, then the code; check a fix
@@ -182,6 +193,13 @@ insert_mogrt, uxp_docs.
 - More generally, at times Premiere refuses new actions of several kinds (markers, overwrite, item in/out) for
   seconds to a minute; clip and parameter actions kept working. No trigger found (not a count: 80 adds in a row
   were fine later). Retries back off over ~8 s (commit, settled) and ~16 s (a whole command, `runCommand`).
+- Premiere 27.0.0 CRASHED once during the live suite (EXC_BAD_ACCESS, Abort trap): an invalid access in its
+  scripting layer while handing a finished request's result to the plugin (dvascripting
+  AsyncScriptTaskQueue::ProcessPromiseQueue > ConvertNativeValueToNAPIValue > napi_wrap). A Premiere bug, likely the
+  hard form of the "no longer valid" spells. The plugin used to fire many reads at once (get_sequence: ~9 per clip,
+  all clips together); it now sends one at a time. Since then: 5 full live suites in a row, no crash.
+- Premiere reports resolved paths (/private/var/... for the macOS temp folder /var/...): close_project compares
+  paths with symlinks resolved (`samePath`).
 - place_clip sets the item's source in/out, places, and puts them back: when a jam broke the putting back, the item
   kept the range and every later placement took only that. It now says so, with the edit_media call that fixes it.
 - `MogrtText` exists (getText / setText, font, size, faux styles, caps): `new ppro.MogrtText()`, setText, then

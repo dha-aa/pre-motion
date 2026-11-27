@@ -13,6 +13,8 @@ export interface PluginInternals {
   scan(): Promise<void>;
   conns: Map<string, { ws: WebSocket | null }>;
   queue: unknown[];
+  /** The token meter each server sent (by connection). */
+  usage: Map<unknown, { calls: number; tokens: number }>;
   setBridgeDir(d: string): void;
   version: string;
 }

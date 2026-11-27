@@ -16,35 +16,35 @@ token, mode 0600); the plugin checks that folder every 2 s and connects to every
 Claude sessions can share one Premiere. Commands run one at a time. Every change is made inside
 `project.lockedAccess` and committed with `executeTransaction`: one tool call is one undo step in Premiere.
 
-Status: **0.7.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
+Status: **0.8.0.** Built from Adobe's Premiere UXP docs and type declarations (26.5) and tested against a fake
 Premiere (`npm test`). Run and fixed against real Premiere 26.5.2 and 27.0.0 (quirks in `CLAUDE.md`).
 
 ## Setup
 
-Needs Node 22.18+, ffmpeg (for beat_markers, reframe and checking exports) and Premiere Pro 26.2+ (26.5 or 27.0 recommended: work area; tested live on 26.5.2 and 27.0.0).
+Needs Node 22.18+, ffmpeg (for beat_markers, reframe and checking exports) and Premiere Pro 26.2+ (26.5 or 27.0
+recommended; tested live on 26.5.2 and 27.0.0). On macOS:
 
 ```bash
-npm install
-npm run build
+./scripts/install.sh
 ```
 
-Load the plugin (once):
+It builds the server and the plugin, checks the build, packages the plugin (`dist/pre-motion-<version>.ccx`) and
+registers the server with Claude Desktop and Claude Code (`PRE_MOTION_REGISTER=0` skips that). Then load the plugin
+once:
 
-1. Premiere: **Settings > Plugins > Enable developer mode**, then restart Premiere.
-2. Open **Adobe UXP Developer Tools**: **Add Plugin** > choose `plugin/manifest.json` > **Load**.
-   Accept the prompt for full file access (needed to read the bridge folder).
-3. In Premiere: **Window > UXP Plugins > Pre Motion**. The panel shows "Connected to 1 MCP server" once a server runs.
+1. Premiere: **Settings > Plugins > Enable developer mode**, then restart Premiere (each Premiere version has its own
+   setting: 2026 and 2027 each need it).
+2. **Adobe UXP Developer Tools**: **Add Plugin** > `plugin/manifest.json` > **Load**, and accept the full file access
+   prompt (the plugin reads the bridge folder). Or double-click the `.ccx`, or run the installer with
+   `--install-plugin`.
+3. Premiere: **Window > UXP Plugins > Pre Motion**. The panel shows "Connected to 1 MCP server" once a server runs.
 
-Or package it: `npm run package`, then double-click `dist/pre-motion-<version>.ccx`.
+`node scripts/check.ts --premiere` says what, if anything, is still missing. AI agents installing it: `INSTALL.md`.
+Something wrong: `docs/troubleshooting.md`.
 
-Register the server with Claude Code:
-
-```bash
-claude mcp add pre-motion -- node /absolute/path/to/pre-motion/dist/index.js
-```
-
-After changing `plugin-src/`, run `npm run build` and press **Reload** in UXP Developer Tools (the server warns in
-every result when Premiere runs an older build).
+By hand instead: `npm install && npm run build`, then `claude mcp add -s user pre-motion -- node
+/absolute/path/to/pre-motion/dist/index.js`. After changing `plugin-src/`, run `npm run build` and **Unload** /
+**Load** the plugin in UXP Developer Tools (the server warns in every result while Premiere runs an older build).
 
 ## Tools
 
@@ -117,19 +117,26 @@ Errors are `{error:{code,message,hint}}` with `code` one of `NOT_FOUND`, `BAD_AR
 |---|---|---|
 | `PRE_MOTION_ALLOWED_DIRS` | home, temp folder, `/Applications` | Folders path arguments may point into (`:`-separated). |
 | `PRE_MOTION_ALLOW_SCRIPT` | off | `1` enables `run_script`. |
+| `PRE_MOTION_TOOLS` | by client | `all` lists every tool, `core` leaves out the 19 rarely used ones (named in the instructions, listed by `load_tools`). By default Claude Code gets all (it loads definitions only when used), other clients the core: about 4,600 tokens less per request. |
 | `PRE_MOTION_TIMEOUT_MS` | 60000 | One command's time limit. |
 | `PRE_MOTION_EXPORT_TIMEOUT_MS` | 1800000 | An export's time limit. |
+| `PRE_MOTION_CONNECT_WAIT_MS` | 4000 | How long a call waits for the plugin to connect before BRIDGE_DOWN. |
 | `PRE_MOTION_PRESET_DIRS` | The newest installed Premiere's and Media Encoder's preset folders, `~/Documents/Adobe` | Where `find_presets` looks. |
 | `PRE_MOTION_FFMPEG` / `PRE_MOTION_FFPROBE` | found on `PATH` (and Homebrew's folders for ffmpeg) | ffmpeg for beats, export checks and delivery; ffprobe for reframe. |
 | `PRE_MOTION_BRIDGE_DIR` | `~/.pre-motion/bridges` | Must match the plugin's (it reads the default). |
+| `PRE_MOTION_DOCS_DIR` / `PRE_MOTION_DOCS_TREE_URL` / `PRE_MOTION_DOCS_RAW_URL` | `~/.pre-motion/docs`, Adobe's GitHub | Where `uxp_docs` caches and fetches Adobe's reference. |
+| `PRE_MOTION_REGISTER` | on | `0`: the installer doesn't register with Claude Desktop / Claude Code. |
 
 ## Development
 
 ```bash
 npm run build      # src/ -> dist/ (server), plugin-src/ -> plugin/js/main.js (plugin)
 npm test           # build + unit, plugin (vm + fake Premiere) and end-to-end (stdio + WebSocket) tests
+npm run test:live  # every live check against real Premiere, in a throwaway project (needs the panel open)
 npm run typecheck
 node scripts/call.ts steps.json   # run tool calls through the built server against real Premiere
 ```
+
+How it fits together, adding a tool, tests and releasing: `docs/development.md`. Rules: `CONTRIBUTING.md`.
 
 Adobe's documentation and the `@adobe/premierepro` declarations are Apache-2.0. This project is MIT.
