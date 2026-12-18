@@ -2,8 +2,8 @@
 
 An MCP server that lets an MCP client (Claude Code, Claude Desktop) edit in a live Adobe Premiere Pro: import
 media, build sequences, cut, trim and arrange clips, add transitions, effects, keyframes, titles and markers,
-look at frames, and export. Sibling of [ae-motion](../ae-motion) (After Effects) and
-[photoshop-mcp](../photoshop-mcp).
+look at frames, and export. Sibling of [ae-motion](https://github.com/dha-aa/ae-motion) (After Effects) and
+[photoshop-mcp](https://github.com/dha-aa/ps-mcp).
 
 ```
 MCP client --stdio--> server (src/, Node) <--WebSocket 127.0.0.1 + token-- UXP plugin in Premiere (plugin/)
