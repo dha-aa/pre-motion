@@ -21,7 +21,7 @@ import * as z from "zod/v4";
 
 export const SERVER_INSTRUCTIONS = `Controls a live Adobe Premiere Pro through its UXP panel (Window > UXP Plugins > Pre Motion).
 First call guide (no Premiere needed): which tool does each job, with checked example calls; read an area's topic before using it. Then get_project (sequences and project items with ids) and get_sequence (tracks and clips). sequence_id defaults to the active sequence.
-Ids: sequences and project items have string ids. Clips are "V1.2" = track V1, 2nd clip from the left: positions, so they change after an edit; every edit returns the changed tracks' clips (id, name, timing; get_sequence has the rest), use those. Tracks are "V1", "A2" (V1 is the bottom video track).
+Ids: sequences and project items have string ids. Clips are "V1.2" = track V1, 2nd clip from the left: positions, so they change after an edit; every edit returns the clips it changed (id, name, timing), moved (ids that shifted, e.g. "V1.3-V1.8 -> V1.4-V1.9") and count per track; use those ids. Tracks are "V1", "A2" (V1 is the bottom video track).
 Units: seconds on the sequence timeline (snapped to frames), source in/out in seconds from the media start, colours [r,g,b] 0-1, Motion Position [x,y] normalised to the frame, Scale %, Opacity 0-100, Volume dB.
 Each change is one undo step in Premiere. Make independent calls together; put dependent steps in one batch (name a step with as, then "$name.items.0.id" uses its result).
 ${EDIT_RULES}

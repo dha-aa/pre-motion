@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Results as lean as ae-motion's: an edit returns only the clips it placed or changed, `moved` for ids that
+  shifted ("V1.3-V1.8 -> V1.4-V1.9") and each track's `count`, not every clip on the track (place_clip averaged 3.6k
+  characters, ae-motion's add_layer 41). `review_edit` lists the rules to fix once (`warn`), gives each rule's fix
+  once, and says in a few words what the issue's own fields don't (34% smaller on the same timeline); the picture
+  ending before the sound is its own rule, `black_end`.
+
 - `titles`: text on the picture with any words, font, size and colour, in any script with a font that has it
   (Malayalam checked live): titles from lines, or burned-in captions from a clip's transcript, sized to the frame and
   placed above vertical apps' UI. Premiere's API can't set a title's text, but its FCP XML importer turns Text

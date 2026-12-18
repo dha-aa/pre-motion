@@ -97,7 +97,7 @@ try {
   await call("place_clip", { item_id: id.pulse120, time: 0, audio_track: "A2" });
   const rev = await call("review_edit");
   const rules = (rev.value.issues ?? []).map((i: { rule: string }) => i.rule);
-  for (const r of ["music_not_ducked", "jump_cut", "frozen_still", "black", "no_fade_out"]) check(`review_edit finds ${r}`, rules.includes(r), rules);
+  for (const r of ["music_not_ducked", "jump_cut", "frozen_still", "black_end", "no_fade_out"]) check(`review_edit finds ${r}`, rules.includes(r), rules);
   const prev = await call("preview_frame", { times: [1, 5, 9, 13, 15, 20], width: 320 });
   check("preview_frame: six times, one tiled image", ok(prev) && prev.images.length === 1 && prev.value.sheet?.cols === 3, prev.value);
   const refused = await call("batch", { steps: [{ tool: "set_clip", args: { clips: ["V1.1"], name: "x" } }, { tool: "set_clip", args: { clips: ["not a clip"] } }] });
@@ -155,7 +155,7 @@ try {
   const dk = await call("duck_music");
   check("duck_music", ok(dk) && dk.value.music?.[0]?.keyframes >= 3, dk.value);
   const rev2 = await call("review_edit");
-  const left = (rev2.value.issues ?? []).filter((i: { severity: string; rule: string }) => i.severity === "warning" && i.rule !== "jump_cut");
+  const left = (rev2.value.warn ?? []).filter((rule: string) => rule !== "jump_cut");
   check("review_edit after the crafts: no warnings but the jump cuts between pieces", ok(rev2) && left.length === 0, left);
 
   // ------------------------------------------------ export, check, deliver

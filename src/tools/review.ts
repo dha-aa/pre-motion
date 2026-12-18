@@ -39,7 +39,7 @@ export function group(issues: Issue[]): Array<Issue & { count?: number; times?: 
         count: same.length,
         times: same.flatMap((x) => (x.time === undefined ? [] : [x.time])),
         clips: [...new Set(same.flatMap((x) => x.clips ?? []))],
-        message: `${same.length}x, first: ${i.message}`,
+        message: i.message,
         fix: i.fix,
       });
     }
@@ -53,7 +53,7 @@ export function registerReviewTools(r: ToolRegistry): void {
     {
       title: "Review edit",
       description:
-        "Critiques a sequence the way a senior editor would, without rendering (cheap): black gaps and sub-frame seams, flash frames, shots too short or all the same length, jump cuts not covered by b-roll or a punch-in, cuts that change nothing, too many transitions, footage scaled past 120%, stills that never move, invisible or disabled clips, hidden tracks, music not ducked under dialogue or not faded out, boosted levels, a slow open on vertical. Each issue has the time, clips and a fix. Run it after each pass of the edit and fix every warning; notes are judgement calls.",
+        "Critiques a sequence the way a senior editor would, without rendering (cheap): black gaps and sub-frame seams, flash frames, shots too short or all the same length, jump cuts not covered by b-roll or a punch-in, cuts that change nothing, too many transitions, footage scaled past 120%, stills that never move, invisible or disabled clips, hidden tracks, music not ducked under dialogue or not faded out, boosted levels, a slow open on vertical. Each issue has the rule, time, clips and what is wrong; warn names the rules to fix (the rest are notes, judgement calls); fixes gives each rule's fix once. Run it after each pass of the edit and fix every warning; notes are judgement calls.",
       readOnly: true,
       idempotent: true,
     },
@@ -72,16 +72,22 @@ export function registerReviewTools(r: ToolRegistry): void {
         effects.set(id.toUpperCase(), c.effects);
       }
       const res = review({ seq, paths: flatten(project.items), effects, music: a.music_tracks });
-      const issues = a.all ? res.issues : group(res.issues);
-      const warnings = res.issues.filter((i) => i.severity === "warning").length;
-      const notes = res.issues.length - warnings;
+      const grouped = a.all ? res.issues : group(res.issues);
+      // A rule's fix is said once when its issues share it (most do); a fix naming its own times stays on its issue.
+      // Real reviews were 4x ae-motion's review_motion, mostly the same fix sentence repeated per issue.
+      const fixes: Record<string, string> = {};
+      for (const i of grouped) {
+        const same = grouped.filter((j) => j.rule === i.rule).every((j) => j.fix === i.fix);
+        if (same) fixes[i.rule] = i.fix;
+      }
+      // a rule's severity is always the same: the rules to fix are listed once (warn), the rest are notes
+      const issues = grouped.map(({ fix, severity: _, ...i }) => ({ ...i, ...(i.rule in fixes ? {} : { fix }) }));
+      const warn = [...new Set(grouped.filter((i) => i.severity === "warning").map((i) => i.rule))];
       return {
-        sequence: seq.name,
-        duration: seq.duration,
-        summary: res.issues.length ? `${warnings} warning(s), ${notes} note(s)` : "No issues found.",
-        ...(res.music.length || res.dialogue.length ? { assumed: { music: res.music, dialogue: res.dialogue } } : {}),
+        ...(issues.length ? { issues, warn, fixes } : { ok: "No issues found." }),
+        // which audio tracks were taken for music: said only when guessed
+        ...(!a.music_tracks && (res.music.length || res.dialogue.length) ? { assumed: { music: res.music, dialogue: res.dialogue } } : {}),
         ...(clips.length > MAX_DETAIL ? { partial: `Effects read for the first ${MAX_DETAIL} of ${clips.length} clips: scale, still and level checks skip the rest.` } : {}),
-        issues,
       };
     },
   );

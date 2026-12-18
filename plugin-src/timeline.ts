@@ -81,10 +81,11 @@ commands.place_clip = async (a) => {
   const vt = parseTrack(a.video_track ?? "V1");
   const at = parseTrack(a.audio_track ?? "A1");
   const time = secs(tickAt(a.time ?? secs(await seq.getPlayerPosition()), rate));
+  const before = await snapshot(seq, [vt, at]);
   if (await placeRange(p, seq, found.item, a, vt, at, time, rate)) {
     const placed = await settled(() => clipsStartingAt(seq, [vt, at], time, rate, a.item_id));
     if (!placed.length) fail("PR_ERROR", `Premiere did not place ${found.item.name}.`, "Read get_sequence: the clip may have been left after the end of the sequence.");
-    return changed(seq, [vt, at], { placed });
+    return changed(seq, [vt, at], { placed }, before, placed);
   }
   let editor = ppro.SequenceEditor.getEditor(seq);
   // A failed try looks the item (and the editor) up again: a changed object stays invalid (core.ts, commit).
@@ -132,7 +133,7 @@ commands.place_clip = async (a) => {
   }
   const placed = await clipsStartingAt(seq, [vt, at], time, rate, a.item_id);
   if (!placed.length) fail("PR_ERROR", `Premiere did not place ${found.item.name}.`, "Check the item has media (not offline) and the tracks exist or are the next new one.");
-  return changed(seq, [vt, at], { placed });
+  return changed(seq, [vt, at], { placed }, before, placed);
 };
 
 commands.set_clip = async (a) => {
@@ -140,6 +141,7 @@ commands.set_clip = async (a) => {
   const seq = await findSequence(p, a.sequence_id);
   const rate = await frameRate(seq);
   const clips = await findClips(seq, a.clips);
+  const before = await snapshot(seq, clips.map((c) => c.track));
   // Source points move by whole frames from where they are, in exact ticks: seconds like 4.667 land a fraction of a
   // frame off, leaving sub-frame gaps (black frames) and overlaps (transitions refused) at the cut (seen live).
   const readMarks = () => inOrder(clips, async (c) => ({ in: await c.item.getInPoint(), out: await c.item.getOutPoint() }));
@@ -163,7 +165,8 @@ commands.set_clip = async (a) => {
     for (const [i, c] of clips.entries()) clips[i] = { ...c, item: (await findClip(seq, c.id)).item };
     marks = await readMarks();
   });
-  return changed(seq, clips.map((c) => c.track));
+  // a rename or enable keeps the span: the clips are listed anyway
+  return changed(seq, clips.map((c) => c.track), {}, before, a.clips);
 };
 
 commands.duplicate_clip = async (a) => {
@@ -174,16 +177,18 @@ commands.duplicate_clip = async (a) => {
   const up = a.tracks ?? 1;
   const target: TrackRef = { kind: c.track.kind, index: c.track.index + up };
   if (target.index < 0) fail("BAD_ARGS", `There is no track ${up} below ${trackName(c.track)}.`);
+  const before = await snapshot(seq, [c.track, target]);
   const editor = ppro.SequenceEditor.getEditor(seq);
   await commit(p, "duplicate clip", () => [editor.createCloneTrackItemAction(c.item, tickAt(a.offset ?? 0, rate), up, up, true, a.mode === "insert")]);
   const copies = await clipsStartingAt(seq, [target], secs(tickAt(c.start + (a.offset ?? 0), rate)), rate);
-  return changed(seq, [c.track, target], { copy: copies[0] });
+  return changed(seq, [c.track, target], { copy: copies[0] }, before);
 };
 
 commands.delete_clips = async (a) => {
   const p = await activeProject();
   const seq = await findSequence(p, a.sequence_id);
   const clips = await findClips(seq, a.clips);
+  const before = await snapshot(seq, clips.map((c) => c.track));
   const editor = ppro.SequenceEditor.getEditor(seq);
   let ok = false;
   let error: { e: unknown } | null = null;
@@ -204,7 +209,7 @@ commands.delete_clips = async (a) => {
   });
   if (error) throw (error as { e: unknown }).e;
   if (!ok) fail("PR_ERROR", "Premiere did not delete the clips.", "Read get_sequence again: clip ids move after edits.");
-  return changed(seq, clips.map((c) => c.track), { deleted: clips.map((c) => c.id) });
+  return changed(seq, clips.map((c) => c.track), { deleted: clips.map((c) => c.id) }, before);
 };
 
 commands.split_clip = async (a) => {
@@ -221,11 +226,12 @@ commands.split_clip = async (a) => {
   }
   for (const t of refs) await getTrack(seq, t);
   const time = tickAt(a.time, rate);
+  const before = await snapshot(seq, refs);
   if (typeof editor.createRazorTrackAction === "function") {
     await commit(p, "split", () => refs.map((t) => editor.createRazorTrackAction!(mediaTypeOf(t), t.index, time, true, C.MediaType.VIDEO)));
-    return changed(seq, refs, { time: secs(time) });
+    return changed(seq, refs, { time: secs(time) }, before);
   }
-  return splitByCloning(p, seq, refs, secs(time), rate);
+  return splitByCloning(p, seq, refs, secs(time), rate, before);
 };
 
 /**
@@ -235,7 +241,7 @@ commands.split_clip = async (a) => {
  * into the gap. A clone of a video clip doesn't bring its audio (seen live): every crossing clip is cloned itself.
  * Trims come before the move: a move onto a clip overlaps it.
  */
-async function splitByCloning(p: Project, seq: Sequence, refs: TrackRef[], time: number, rate: FrameRate): Promise<Record<string, unknown>> {
+async function splitByCloning(p: Project, seq: Sequence, refs: TrackRef[], time: number, rate: FrameRate, before: Snapshot): Promise<Record<string, unknown>> {
   const frame = 1 / (rate.value || 30);
   const crossing: ClipAt[] = [];
   for (const t of refs) for (const c of await trackClips(await getTrack(seq, t), t)) if (c.start < time - frame / 2 && c.end > time + frame / 2) crossing.push(c);
@@ -281,7 +287,7 @@ async function splitByCloning(p: Project, seq: Sequence, refs: TrackRef[], time:
   };
   await settled(look);
   await commit(p, "split: move into place", () => clones.map((c) => c.item.createMoveAction(tickAt(time - c.start, rate))), look);
-  return changed(seq, crossing.map((c) => c.track), { time, split: ids });
+  return changed(seq, crossing.map((c) => c.track), { time, split: ids }, before);
 }
 
 /** A transition's match name from a match name or words in it ("cross dissolve"). */
@@ -314,7 +320,7 @@ commands.transition = async (a) => {
         });
       }
     }
-    return changed(seq, clips.map((c) => c.track));
+    return changed(seq, clips.map((c) => c.track), {}, await snapshot(seq, clips.map((c) => c.track)), a.clips);
   }
   const match = await transitionName(a.name);
   const jobs: Array<{ c: ClipAt; start: boolean; tr: unknown }> = [];
@@ -333,7 +339,7 @@ commands.transition = async (a) => {
       return [item.createAddVideoTransitionAction(tr as Parameters<VideoClipTrackItem["createAddVideoTransitionAction"]>[0], o)];
     }, fresh);
   }
-  return changed(seq, clips.map((c) => c.track), { transition: match });
+  return changed(seq, clips.map((c) => c.track), { transition: match }, await snapshot(seq, clips.map((c) => c.track)), a.clips);
 };
 
 commands.insert_mogrt = async (a) => {
@@ -343,6 +349,7 @@ commands.insert_mogrt = async (a) => {
   const vt = parseTrack(a.video_track ?? "V2");
   const at = parseTrack(a.audio_track ?? "A1");
   const time = secs(tickAt(a.time ?? secs(await seq.getPlayerPosition()), rate));
+  const before = await snapshot(seq, [vt, at]);
   const editor = ppro.SequenceEditor.getEditor(seq);
   let items: unknown[] = [];
   let error: { e: unknown } | null = null;
@@ -365,7 +372,7 @@ commands.insert_mogrt = async (a) => {
   }
   const placed = await clipsStartingAt(seq, [vt, at], time, rate);
   const ready = await graphicsLoaded(seq, placed.filter((id) => id.startsWith("V")));
-  return changed(seq, [vt, at], { placed, ...(ready ? {} : { note: "Premiere was still loading the template: read it with get_clip in a moment." }) });
+  return changed(seq, [vt, at], { placed, ...(ready ? {} : { note: "Premiere was still loading the template: read it with get_clip in a moment." }) }, before, placed);
 };
 
 /** A just-inserted graphic gets its effects a moment later (seen live, 26.5.2: Vector Motion first, Text after):

@@ -401,10 +401,67 @@ async function listTracks(seq: Sequence, only?: TrackRef[], from?: number, to?: 
   return out;
 }
 
-/** The tracks an edit touched, as they are now (clips brief): edits return these so the model has the new clip ids. */
-async function changed(seq: Sequence, refs: TrackRef[], extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+/** The clips' spans on tracks before an edit (2 reads a clip): changed() then lists only what the edit changed. */
+type Snapshot = Map<string, Array<[number, number]>>;
+
+async function snapshot(seq: Sequence, refs: TrackRef[]): Promise<Snapshot> {
+  const out: Snapshot = new Map();
+  for (const t of refs) {
+    if (t.index >= (await trackCount(seq, t.kind))) continue;
+    out.set(trackName(t), (await trackClips(await getTrack(seq, t), t)).map((c) => [c.start, c.end] as [number, number]));
+  }
+  return out;
+}
+
+/**
+ * The tracks an edit touched, as they are now: what the model needs for the new clip ids. With a snapshot from
+ * before the edit, only what changed: the clips whose span is new (placed, trimmed, moved) or that are in `touched`,
+ * `moved` when other clips' ids shifted (positions), and `count`. Whole tracks cost 2-3.5k characters a result in real
+ * use (ae-motion's edits return ~50). Without a snapshot, every clip (brief).
+ */
+async function changed(seq: Sequence, refs: TrackRef[], extra: Record<string, unknown> = {}, before?: Snapshot, touched: string[] = []): Promise<Record<string, unknown>> {
   const uniq = refs.filter((t, i) => refs.findIndex((u) => u.kind === t.kind && u.index === t.index) === i);
-  return { ...extra, tracks: await settled(() => listTracks(seq, uniq, undefined, undefined, true)) };
+  if (!before) return { ...extra, tracks: await settled(() => listTracks(seq, uniq, undefined, undefined, true)) };
+  const want = new Set(touched.map((id) => id.toUpperCase()));
+  const tracks = await settled(async () => {
+    const out: Record<string, unknown>[] = [];
+    for (const t of uniq) {
+      if (t.index >= (await trackCount(seq, t.kind))) continue;
+      const name = trackName(t);
+      const now = await trackClips(await getTrack(seq, t), t);
+      const was = (before.get(name) ?? []).map((s, i) => ({ s, i, used: false }));
+      const same = (a: number, b: number) => Math.abs(a - b) < 1e-3;
+      const shifted: Array<[number, number]> = []; // [old index, new index], 0-based
+      const listed: ClipAt[] = [];
+      now.forEach((c, i) => {
+        const hit = was.find((w) => !w.used && same(w.s[0], c.start) && same(w.s[1], c.end));
+        if (hit) {
+          hit.used = true;
+          if (hit.i !== i) shifted.push([hit.i, i]);
+        }
+        if (!hit || want.has(c.id.toUpperCase())) listed.push(c);
+      });
+      const o: Record<string, unknown> = { id: name, clips: await inOrder(listed, clipBrief) };
+      // runs of clips that moved by the same number of places: "V1.3-V1.8 -> V1.4-V1.9"
+      const moved: string[] = [];
+      for (let k = 0; k < shifted.length; ) {
+        let j = k;
+        while (j + 1 < shifted.length && shifted[j + 1][1] === shifted[j][1] + 1 && shifted[j + 1][1] - shifted[j + 1][0] === shifted[k][1] - shifted[k][0]) j++;
+        const ids = (n: number, m: number) => (n === m ? `${name}.${n + 1}` : `${name}.${n + 1}-${name}.${m + 1}`);
+        moved.push(`${ids(shifted[k][0], shifted[j][0])} -> ${ids(shifted[k][1], shifted[j][1])}`);
+        k = j + 1;
+      }
+      if (moved.length) o.moved = moved;
+      o.count = now.length;
+      if (t.kind === "V") {
+        const n = (await getTrack(seq, t)).getTrackItems(C.TrackItemType.TRANSITION, false).length;
+        if (n) o.transitions = n;
+      }
+      out.push(o);
+    }
+    return out;
+  });
+  return { ...extra, tracks };
 }
 
 // ---------------------------------------------------------------- project items

@@ -49,8 +49,8 @@ By hand instead: `npm install && npm run build`, then `claude mcp add -s user pr
 ## Tools
 
 Ids: sequences and project items have string ids from `get_project`. Clips are `V1.2` = track V1, 2nd clip from
-the left. The API gives clips no ids of their own, so these are positions: every edit returns the changed tracks
-with the new ids. Times are seconds on the timeline (snapped to frames).
+the left. The API gives clips no ids of their own, so these are positions: every edit returns the clips it changed,
+the ids that shifted and each track's clip count. Times are seconds on the timeline (snapped to frames).
 
 | Group | Tool | What it does |
 |---|---|---|
@@ -103,7 +103,7 @@ with the new ids. Times are seconds on the timeline (snapped to frames).
 | | `measure_frames` | Scope numbers per clip or time (exposure, white balance, saturation, clipping), and what matches a reference clip. |
 | | `export_sequence` | Render with an .epr preset now (waits for the file, then checks it) or queue it in Media Encoder; `deliver` adds a ready-to-post MP4 at a loudness target (-14 LUFS). |
 | | `check_export` | Scrub a rendered file without images: black, frozen and silent stretches, loudness and true peak, length. |
-| | `review_edit` | Critique of the cut without rendering: black gaps, sub-frame seams, flash frames, rhythm, jump cuts, transitions, scale, frozen stills, music ducking and fades, levels; each issue with a fix. |
+| | `review_edit` | Critique of the cut without rendering: black gaps, sub-frame seams, flash frames, rhythm, jump cuts, transitions, scale, frozen stills, music ducking and fades, levels; the rules to fix listed apart from notes, each rule's fix once. |
 | Other | `guide` | Which tool does each job, and how-tos per area (cutting, motion, colour, audio, speech, titles, delivery) with example calls checked against the real schemas. No Premiere needed. |
 | | `batch` | Several calls in one request, all checked before any runs; `as` names a step for `"$name.items.0.id"`, `defaults` shares arguments. |
 | | `run_script` | JavaScript in the plugin with `ppro` and `project` (off unless `PRE_MOTION_ALLOW_SCRIPT=1`). |

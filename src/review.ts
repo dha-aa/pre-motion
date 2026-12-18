@@ -126,11 +126,11 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
   // Hidden tracks and disabled clips: not in the export.
   for (const t of seq.tracks) {
     if (t.muted && t.clips.length) {
-      add({ rule: "hidden_track", severity: "note", clips: t.clips.map((c) => c.id), message: `${t.id} is ${isVideo(t) ? "hidden" : "muted"}: its ${t.clips.length} clip(s) are not in the export.`, fix: "Intended? Otherwise set_track mute false." });
+      add({ rule: "hidden_track", severity: "note", clips: t.clips.map((c) => c.id), message: `${t.id} ${isVideo(t) ? "hidden" : "muted"}: not exported`, fix: "intended? else set_track" });
     }
   }
   const disabled = seq.tracks.flatMap((t) => t.clips.filter((c) => !isOn(c)));
-  if (disabled.length) add({ rule: "disabled", severity: "note", clips: disabled.map((c) => c.id), message: `${disabled.length} disabled clip(s): not in the export.`, fix: "Delete them (delete_clips) or enable them (set_clip enabled true)." });
+  if (disabled.length) add({ rule: "disabled", severity: "note", clips: disabled.map((c) => c.id), message: "disabled: not exported", fix: "delete_clips, or set_clip enabled" });
 
   // Black frames: times no visible video covers. Shorter than a frame: a seam between clips, a black flash.
   const visible = video.filter((t) => !t.muted).flatMap((t) => t.clips.filter((c) => isOn(c) && !c.adjustment));
@@ -142,15 +142,16 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
       if (gap > 0.0005) {
         const tail = a >= seq.duration && at > 0;
         if (gap < frame * 0.99) {
-          add({ rule: "seam", severity: "warning", time: at, end: a, message: `A gap of ${Math.round((gap / frame) * 100)}% of a frame at ${r3(at)} s: a black flash at the cut.`, fix: "Close it: set_clip start / in on the later clip by whole frames (a transition there fades through black)." });
+          add({ rule: "seam", severity: "warning", time: at, end: a, message: `${Math.round((gap / frame) * 100)}% of a frame: a black flash at the cut`, fix: "set_clip start / in on the later clip, by whole frames" });
         } else {
           add({
-            rule: "black",
+            // the picture ending before the sound is its own rule: its fix differs (one fix per rule in the result)
+            rule: tail ? "black_end" : "black",
             severity: "warning",
             time: at,
             end: a,
-            message: tail ? `Black from ${r3(at)} to ${r3(a)} s: nothing on the video tracks while the audio runs on.` : `Black for ${r1(gap)} s (${r3(at)}-${r3(a)} s): no video clip covers it.`,
-            fix: tail ? "Trim the audio to the picture (set_clip end), or extend the last shot." : "Close the gap (delete_clips ripple on the next clip, or set_clip start) or fill it.",
+            message: tail ? "no picture while the audio runs on" : `${r1(gap)} s with no picture`,
+            fix: tail ? "trim the audio to the picture (set_clip end), or extend the last shot" : "delete_clips ripple on the next clip, or fill it",
           });
         }
       }
@@ -161,7 +162,7 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
   // Slivers: leftovers of trims and cuts.
   for (const t of video) {
     for (const c of t.clips) {
-      if (isOn(c) && c.end - c.start < 0.25 - 1e-6) add({ rule: "flash", severity: "warning", time: c.start, clips: [c.id], message: `${c.id} "${c.name}" is ${Math.round((c.end - c.start) / frame)} frame(s) long: a flash frame.`, fix: "Delete it (delete_clips ripple) or extend a neighbour over it, unless it is a deliberate flash." });
+      if (isOn(c) && c.end - c.start < 0.25 - 1e-6) add({ rule: "flash", severity: "warning", time: c.start, clips: [c.id], message: `${Math.round((c.end - c.start) / frame)} frames long`, fix: "delete_clips ripple, or extend a neighbour" });
     }
   }
 
@@ -170,19 +171,19 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
   const shots = (v1?.clips ?? []).filter((c) => isOn(c) && c.end - c.start >= 0.25 - 1e-6);
   const short = shots.filter((c) => c.end - c.start < 1);
   if (short.length && short.length < shots.length / 2) {
-    add({ rule: "short_shot", severity: "note", clips: short.map((c) => c.id), time: short[0].start, message: `${short.length} shot(s) on V1 under 1 s (${short.map((c) => `${c.id} ${r1(c.end - c.start)} s`).join(", ")}): too short to read unless cut to a fast beat.`, fix: "Lengthen them toward 1.5 s+ (set_clip in / out), or cut them on the beat on purpose." });
+    add({ rule: "short_shot", severity: "note", clips: short.map((c) => c.id), time: short[0].start, message: `under 1 s (${short.map((c) => r1(c.end - c.start)).join(", ")} s): too short to read unless on a fast beat`, fix: "lengthen to 1.5 s+, unless on the beat on purpose" });
   }
   for (let i = 0; i + 4 <= shots.length; ) {
     let j = i + 1;
     const len = (c: ClipRow) => c.end - c.start;
     while (j < shots.length && Math.abs(len(shots[j]) - len(shots[i])) <= Math.max(0.15, len(shots[i]) * 0.1)) j++;
     if (j - i >= 4 && len(shots[i]) >= 1) {
-      add({ rule: "same_length", severity: "note", time: shots[i].start, end: shots[j - 1].end, clips: shots.slice(i, j).map((c) => c.id), message: `${j - i} shots in a row of about ${r1(len(shots[i]))} s: a mechanical rhythm.`, fix: "Vary the lengths: longer on the strong moments, shorter through the action." });
+      add({ rule: "same_length", severity: "note", time: shots[i].start, end: shots[j - 1].end, clips: shots.slice(i, j).map((c) => c.id), message: `${j - i} in a row of ~${r1(len(shots[i]))} s: mechanical rhythm`, fix: "vary lengths: longer on the strong moments" });
       i = j;
     } else i++;
   }
   if (seq.height > seq.width && shots.length > 1 && shots[0].end - shots[0].start > 3) {
-    add({ rule: "slow_open", severity: "note", time: 0, clips: [shots[0].id], message: `A vertical edit opening on a ${r1(shots[0].end - shots[0].start)} s shot: social viewers decide in 1-2 s.`, fix: "Open on the strongest moment (a hook), or cut the first shot shorter." });
+    add({ rule: "slow_open", severity: "note", time: 0, clips: [shots[0].id], message: `vertical edit opens on a ${r1(shots[0].end - shots[0].start)} s shot: viewers decide in 1-2 s`, fix: "open on the hook, or cut the first shot shorter" });
   }
 
   // Cuts between pieces of one take on the same track: jump cuts, or cuts that change nothing.
@@ -195,7 +196,7 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
       const jump = b.in - a.out;
       const same = Math.abs(jump) < frame / 2 && (a.speed ?? 1) === (b.speed ?? 1);
       if (same) {
-        add({ rule: "through_edit", severity: "note", time: a.end, clips: [a.id, b.id], message: `${a.id} and ${b.id} continue the same take at ${r3(a.end)} s: a cut that changes nothing.`, fix: "Leave it, or delete the second and extend the first (set_clip end)." });
+        add({ rule: "through_edit", severity: "note", time: a.end, clips: [a.id, b.id], message: "same take continues: the cut changes nothing", fix: "leave it, or delete the second and extend the first" });
         continue;
       }
       if (jump <= 0) continue;
@@ -204,7 +205,7 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
       const sb = param(fxOf(b), "Motion", "Scale")?.value;
       const punch = typeof sa === "number" && typeof sb === "number" && Math.abs(sa - sb) >= 8;
       if (!hidden && !punch) {
-        add({ rule: "jump_cut", severity: "warning", time: a.end, clips: [a.id, b.id], message: `Jump cut at ${r3(a.end)} s: ${a.id} and ${b.id} are the same take ${r1(jump)} s apart.`, fix: "Cover the cut with b-roll on a track above (place_clip), or punch in on the second (set_param Motion Scale about +10-15%)." });
+        add({ rule: "jump_cut", severity: "warning", time: a.end, clips: [a.id, b.id], message: `same take ${r1(jump)} s apart`, fix: "b-roll over it (place_clip, a track above), or punch in on the second (Scale +10-15%)" });
       }
     }
   }
@@ -213,7 +214,7 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
   for (const t of video) {
     const cuts = Math.max(0, t.clips.filter(isOn).length - 1);
     if ((t.transitions ?? 0) >= 3 && (t.transitions ?? 0) > cuts / 2) {
-      add({ rule: "transitions", severity: "note", message: `${t.id} has ${t.transitions} transitions for ${cuts} cuts.`, fix: "Use hard cuts; keep transitions for a change of scene or time (transition remove)." });
+      add({ rule: "transitions", severity: "note", message: `${t.id}: ${t.transitions} transitions for ${cuts} cuts`, fix: "hard cuts; transitions only where the scene changes (transition remove)" });
     }
   }
 
@@ -228,14 +229,14 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
       const still = STILL.test(pathOf(c));
       const scale = param(fx, "Motion", "Scale");
       if (!still && typeof scale?.value === "number" && scale.value > maxScale) {
-        add({ rule: "soft_scale", severity: "warning", time: c.start, clips: [c.id], message: `${c.id} "${c.name}" is scaled to ${r1(scale.value)}%: footage softens past about ${maxScale}%.`, fix: `Scale ${maxScale}% or less, or reframe with Position instead.` });
+        add({ rule: "soft_scale", severity: "warning", time: c.start, clips: [c.id], message: `scaled ${r1(scale.value)}% (softens past ~${maxScale}%)`, fix: `scale ${maxScale}% or less, or reframe with Position` });
       }
       const pos = param(fx, "Motion", "Position");
       if (still && c.end - c.start > 2 && !scale?.keyframes?.length && !pos?.keyframes?.length) {
-        add({ rule: "frozen_still", severity: "warning", time: c.start, clips: [c.id], message: `${c.id} "${c.name}" is a still held ${r1(c.end - c.start)} s without movement.`, fix: `A slow push: set_param Motion Scale keyframes from 100 to about 105 over the clip (${r3(c.start)} to ${r3(c.end)} s).` });
+        add({ rule: "frozen_still", severity: "warning", time: c.start, clips: [c.id], message: `still held ${r1(c.end - c.start)} s, no movement`, fix: "animate push_in (a 3-6% push over the clip)" });
       }
       const op = param(fx, "Opacity", "Opacity");
-      if (op?.value === 0 && !op.keyframes?.length) add({ rule: "invisible", severity: "note", time: c.start, clips: [c.id], message: `${c.id} "${c.name}" has Opacity 0: it shows nothing.`, fix: "Delete it, or set Opacity back (set_param)." });
+      if (op?.value === 0 && !op.keyframes?.length) add({ rule: "invisible", severity: "note", time: c.start, clips: [c.id], message: "Opacity 0: shows nothing", fix: "delete it, or set_param Opacity" });
     }
   }
 
@@ -243,22 +244,22 @@ export function review(input: ReviewInput): { issues: Issue[]; music: string[]; 
   const music = input.music?.map((m) => m.toUpperCase()) ?? guessMusic(seq, paths);
   const onAudio = audio.filter((t) => !t.muted);
   const dialogue = onAudio.filter((t) => !music.includes(t.id.toUpperCase()) && t.clips.some(isOn)).map((t) => t.id);
-  if (visible.length && !onAudio.some((t) => t.clips.some(isOn))) add({ rule: "no_audio", severity: "note", message: "The sequence has no audio.", fix: "Intended (silent social clip)? Otherwise add music or sound." });
+  if (visible.length && !onAudio.some((t) => t.clips.some(isOn))) add({ rule: "no_audio", severity: "note", message: "no audio", fix: "intended? else add music or sound" });
   const speech = union(onAudio.filter((t) => dialogue.includes(t.id)).flatMap((t) => t.clips.filter(isOn).map((c) => [c.start, c.end] as [number, number])));
   const lastPicture = covered.length ? covered[covered.length - 1][1] : seq.duration;
   for (const t of onAudio) {
     for (const c of t.clips.filter(isOn)) {
       const lv = param(fxOf(c), "Volume", "Level");
       const db = typeof lv?.value === "number" ? lv.value : undefined;
-      if (db !== undefined && db > 6) add({ rule: "hot_level", severity: "warning", time: c.start, clips: [c.id], message: `${c.id} "${c.name}" is boosted ${r1(db)} dB: likely to clip.`, fix: "Lower it (set_param Volume Level), or normalise the source." });
+      if (db !== undefined && db > 6) add({ rule: "hot_level", severity: "warning", time: c.start, clips: [c.id], message: `boosted ${r1(db)} dB: likely to clip`, fix: "lower it: set_param Volume Level" });
       if (!music.includes(t.id.toUpperCase()) || db === undefined) continue;
       const under = speech.some(([a, b]) => a < c.end && b > c.start);
       if (under && !lv?.keyframes?.length && db > -10) {
-        add({ rule: "music_not_ducked", severity: "warning", time: c.start, clips: [c.id], message: `Music ${c.id} plays at ${r1(db)} dB under dialogue, with no level changes.`, fix: "Duck it about 12-18 dB under the speech: set_param Volume Level keyframes (down 0.3 s before each line, back up after)." });
+        add({ rule: "music_not_ducked", severity: "warning", time: c.start, clips: [c.id], message: `music at ${r1(db)} dB under dialogue, never lowered`, fix: "duck_music (12-18 dB under the speech)" });
       }
       const ends = c.end >= Math.min(seq.duration, lastPicture) - 0.5;
       const fades = lv?.keyframes?.some((k) => k >= c.end - 4);
-      if (ends && !fades) add({ rule: "no_fade_out", severity: "note", time: c.end, clips: [c.id], message: `Music ${c.id} stops dead at ${r3(c.end)} s.`, fix: `Fade it out over 1-3 s: set_param Volume Level keyframes (${r3(Math.max(c.start, c.end - 2))} s at ${r1(db)} dB, ${r3(c.end)} s at -60).` });
+      if (ends && !fades) add({ rule: "no_fade_out", severity: "note", time: c.end, clips: [c.id], message: "music stops dead", fix: "fade out over its last 1-3 s: set_param Volume Level keys down to -60" });
     }
   }
 

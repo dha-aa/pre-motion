@@ -25,6 +25,9 @@ async function rejects(p: Promise<unknown>, code: string, re?: RegExp) {
 }
 
 const clipsOf = (r: { tracks: Array<{ id: string; clips: any[] }> }, track: string) => r.tracks.find((t) => t.id === track)!.clips;
+/** A track as it is now (edits return only what they changed). */
+const trackNow = async (run: Record<string, (a: any) => Promise<any>>, track: string) => clipsOf(await run.get_sequence({ tracks: [track] }), track);
+const trackOf = (r: { tracks: Array<{ id: string }> }, track: string) => r.tracks.find((t) => t.id === track) as any;
 
 test("get_project lists sequences and the bin tree; nothing open is NOT_FOUND", async () => {
   const { run, seq, a } = await setup();
@@ -116,9 +119,11 @@ test("delete_clips with and without ripple", async () => {
   await run.place_clip({ item_id: a, time: 20, video_track: "V1", audio_track: "A1" });
   const gap = await run.delete_clips({ clips: ["V1.2"], ripple: false });
   assert.deepEqual(gap.deleted, ["V1.2"]);
-  assert.deepEqual(clipsOf(gap, "V1").map((c: any) => c.start), [0, 20]);
+  // only what changed: nothing new, the last clip's id moved down one, two clips left
+  assert.deepEqual(trackOf(gap, "V1"), { id: "V1", clips: [], moved: ["V1.3 -> V1.2"], count: 2 });
+  assert.deepEqual((await trackNow(run, "V1")).map((c: any) => c.start), [0, 20]);
   const rippled = await run.delete_clips({ clips: ["V1.1", "A1.1"], ripple: true });
-  assert.deepEqual(clipsOf(rippled, "V1").map((c: any) => [c.id, c.start]), [["V1.1", 10]]);
+  assert.deepEqual(clipsOf(rippled, "V1").map((c: any) => [c.id, c.start]), [["V1.1", 10]], "the rippled clip moved: listed");
 });
 
 test("duplicate_clip copies to the track above", async () => {
@@ -136,8 +141,10 @@ test("split_clip without a razor (Premiere 27): copies, trims, moves; both parts
   await old.run.set_param({ clip: "V1.1", effect: "Motion", param: "Scale", keyframes: [{ time: 1, value: 100 }, { time: 8, value: 130 }] });
   const s = await old.run.split_clip({ time: 4 });
   assert.deepEqual(s.split, ["V1.1", "A1.1"]);
-  assert.deepEqual(clipsOf(s, "V1").map((c: any) => [c.start, c.end, c.in, c.out]), [[0, 4, 0, 4], [4, 10, 4, 10], [10, 20, 0, 10]]);
-  assert.deepEqual(clipsOf(s, "A1").map((c: any) => [c.start, c.end, c.in]), [[0, 4, 0], [4, 10, 4], [10, 20, 0]]);
+  assert.deepEqual(clipsOf(s, "V1").map((c: any) => [c.id, c.start, c.end, c.in, c.out]), [["V1.1", 0, 4, 0, 4], ["V1.2", 4, 10, 4, 10]], "the two parts");
+  assert.deepEqual(trackOf(s, "V1").moved, ["V1.2 -> V1.3"], "the next clip's id moved up one");
+  assert.deepEqual((await trackNow(old.run, "V1")).map((c: any) => [c.start, c.end, c.in, c.out]), [[0, 4, 0, 4], [4, 10, 4, 10], [10, 20, 0, 10]]);
+  assert.deepEqual((await trackNow(old.run, "A1")).map((c: any) => [c.start, c.end, c.in]), [[0, 4, 0], [4, 10, 4], [10, 20, 0]]);
   const keys = async (id: string) => (await old.run.edit_keyframes({ clip: id, effect: "Motion", param: "Scale" })).keyframes.map((k: any) => [k.time, k.value]);
   assert.deepEqual(await keys("V1.2"), [[1, 100], [8, 130]], "the second part keeps the animation at the same times");
   // the parts are separate clips: changing one leaves the other
@@ -471,17 +478,18 @@ test("place_clip with a range into an empty span leaves the item's in/out alone:
   const r = await run.place_clip({ item_id: a, time: 10, in: 2.5, out: 4 });
   assert.deepEqual(state.transactions.slice(before), ["MCP: place clip", "MCP: trim to range", "MCP: move into place"]);
   assert.deepEqual(r.placed, ["V1.2", "A1.2"]);
-  assert.deepEqual(clipsOf(r, "V1").map((c: any) => [c.id, c.start, c.end, c.in, c.out]), [["V1.1", 0, 10, 0, 10], ["V1.2", 10, 11.5, 2.5, 4]]);
-  assert.deepEqual(clipsOf(r, "A1").map((c: any) => [c.start, c.end, c.in, c.out]), [[0, 10, 0, 10], [10, 11.5, 2.5, 4]]);
+  assert.deepEqual(clipsOf(r, "V1").map((c: any) => [c.id, c.start, c.end, c.in, c.out]), [["V1.2", 10, 11.5, 2.5, 4]], "only the placed clip");
+  assert.deepEqual((await trackNow(run, "V1")).map((c: any) => [c.id, c.start, c.end, c.in, c.out]), [["V1.1", 0, 10, 0, 10], ["V1.2", 10, 11.5, 2.5, 4]]);
+  assert.deepEqual((await trackNow(run, "A1")).map((c: any) => [c.start, c.end, c.in, c.out]), [[0, 10, 0, 10], [10, 11.5, 2.5, 4]]);
   // pieces back to back, as remove_silence lays them
   const r2 = await run.place_clip({ item_id: a, time: 11.5, in: 6, out: 7.2 });
-  assert.deepEqual(clipsOf(r2, "V1").map((c: any) => [c.start, c.end, c.in, c.out]).slice(1), [[10, 11.5, 2.5, 4], [11.5, 12.7, 6, 7.2]]);
+  assert.deepEqual((await trackNow(run, "V1")).map((c: any) => [c.start, c.end, c.in, c.out]).slice(1), [[10, 11.5, 2.5, 4], [11.5, 12.7, 6, 7.2]]);
   // the item's own marks never changed
   assert.ok(!state.transactions.some((t) => /source in\/out/.test(t)));
   // a span with a clip in it still overwrites, through the item's in/out
   const r3 = await run.place_clip({ item_id: a, time: 5, in: 0, out: 1 });
   assert.equal(state.transactions.at(-3), "MCP: source in/out");
-  assert.deepEqual(clipsOf(r3, "V1").find((c: any) => c.start === 5)?.end, 6);
+  assert.deepEqual((await trackNow(run, "V1")).find((c: any) => c.start === 5)?.end, 6);
 });
 
 test("place_clip says when it could not put the item's source in/out back, and how to (seen live, 27.0)", async () => {

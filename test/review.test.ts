@@ -59,8 +59,8 @@ test("a clean edit has no issues", () => {
 test("black: a gap between clips, and the picture ending before the sound", () => {
   const s = seq([track("V1", [[0, 4, "v3"], [5, 8, "v4"]]), track("A2", [[0, 12, "mus"]])]);
   const r = run(s, { "A2.1": [volume(-14, [10, 12])] });
-  const black = r.issues.filter((i) => i.rule === "black");
-  assert.deepEqual(black.map((i) => [i.time, i.end]), [[4, 5], [8, 12]]);
+  const black = r.issues.filter((i) => i.rule === "black" || i.rule === "black_end");
+  assert.deepEqual(black.map((i) => [i.rule, i.time, i.end]), [["black", 4, 5], ["black_end", 8, 12]]);
   assert.match(black[1].message, /audio runs on/);
   // covered by a clip on an upper track: no gap
   const covered = seq([track("V2", [[3.5, 5.5, "v2"]]), track("V1", [[0, 4, "v3"], [5, 8, "v4"]])]);

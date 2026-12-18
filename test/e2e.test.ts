@@ -198,8 +198,8 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal(named.isError, false, JSON.stringify(named.json));
   // step 1's V1 was listed again by step 2 (whose ids are current): only step 2 shows it; the reference used it whole
   assert.deepEqual([named.json.results[0].tracks, named.json.results[0].tracks_later], [undefined, ["V1"]]);
-  assert.equal(named.json.results[1].tracks[0].clips[1].name, "Second");
-  assert.ok(named.json.results[2].summary);
+  assert.deepEqual(named.json.results[1].tracks[0].clips.map((c: { id: string; name: string }) => [c.id, c.name]), [["V1.2", "Second"]], "only the renamed clip");
+  assert.ok(named.json.results[2].issues || named.json.results[2].ok);
 
   const got = await s.call("get_sequence", {});
   const v1 = got.json.tracks.find((t: { id: string }) => t.id === "V1");
@@ -210,7 +210,9 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal(rev.isError, false, JSON.stringify(rev.json));
   assert.deepEqual(rev.json.issues.map((i: { rule: string }) => i.rule), ["slow_open"]);
   assert.deepEqual(rev.json.assumed, { music: [], dialogue: ["A1"] });
-  assert.equal(rev.json.summary, "0 warning(s), 1 note(s)");
+  assert.deepEqual(rev.json.warn, [], "slow_open is a note");
+  assert.match(rev.json.fixes.slow_open, /./, "the fix once per rule");
+  assert.equal(rev.json.issues[0].fix, undefined);
 
   // Several times: one tiled image (frames side by side), or one image each with sheet false.
   const prev = await s.call("preview_frame", { times: [1, 12], width: 270 });

@@ -62,8 +62,10 @@ npm run typecheck
 - Rebuilding a take (remove_silence, cut_to_beat): delete without ripple, then place_clip source ranges one after
   another from where the last really ended (frame-exact), then set_clip shift to close the gap. Ripple delete and
   insert edits are not checked live: don't build on them yet.
-- Clip ids are positions ("V1.2"), recomputed on every call; edits return `changed(seq, tracks)` so the model has
-  the new ids. Never cache track items across calls.
+- Clip ids are positions ("V1.2"), recomputed on every call; edits take a `snapshot(seq, tracks)` (spans) before
+  changing anything and return `changed(seq, tracks, extra, before, touched)`: only the clips whose span is new or
+  that were touched, `moved` (ids that shifted) and `count` (whole tracks cost 2-3.5k characters a result; ae-motion's
+  edits ~50). Never cache track items across calls.
 - Times: the timeline in seconds, snapped with `tickAt(s, rate)`; source in/out unsnapped. Effect parameter times
   go through `paramTime` / `timelineTime` (effects.ts).
 - Constants by name through `constant(group, name)`, never numbers.
