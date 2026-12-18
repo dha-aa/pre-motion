@@ -1,7 +1,7 @@
 // A fake Premiere Pro: the parts of require("premierepro") the plugin calls, behaving as Adobe's docs describe.
 // It enforces what real Premiere enforces: actions are made inside project.lockedAccess (26.3+) and only change
 // anything when committed by executeTransaction. When real Premiere behaves differently, fix this first.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pngBytes } from "./png.ts";
@@ -1224,6 +1224,26 @@ export class Project {
   async createSequence(name: string) {
     return this.addSequence(name);
   }
+  /** An FCP XML: a new sequence (video only) with a graphic clip per Text generator, at its frames (as Premiere 27
+   * imports one, seen live: native text graphics named after the generator). */
+  private importXml(p: string, bin?: Item): void {
+    const xml = readFileSync(p, "utf8");
+    const unesc = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+    const name = unesc(/<sequence[^>]*>\s*<name>([^<]*)<\/name>/.exec(xml)?.[1] ?? "XML");
+    const tb = Number(/<timebase>(\d+)<\/timebase>/.exec(xml)?.[1] ?? 30);
+    const gens = [...xml.matchAll(/<generatoritem[^>]*>\s*<name>([^<]*)<\/name>[\s\S]*?<start>(\d+)<\/start><end>(\d+)<\/end>/g)];
+    const end = gens.reduce((m, g) => Math.max(m, Number(g[3]) / tb), 0);
+    const s = new Sequence(this.state, name);
+    s.owner = this;
+    s.item = new Item(this.state, name, "sequence", "", end, true, false);
+    (bin ?? this.root).items.push(s.item);
+    this.sequences.push(s);
+    for (const g of gens) {
+      const [start, stop] = [Number(g[2]) / tb, Number(g[3]) / tb];
+      const graphic = new Item(this.state, unesc(g[1]), "clip", "", stop - start, true, false);
+      s.track("V", 0).add(new TrackItem(this.state, graphic.name, start, stop, 0, graphic, new Chain(this.state, videoComponents(this.state))));
+    }
+  }
   async createSequenceWithPresetPath(name: string) {
     return this.addSequence(name);
   }
@@ -1252,6 +1272,10 @@ export class Project {
     if (arguments.length > 2 && bin === undefined) throw new Error("Illegal Parameter type");
     for (const p of paths) {
       const name = p.split("/").pop()!;
+      if (/\.xml$/i.test(name)) {
+        this.importXml(p, bin);
+        continue;
+      }
       const audioOnly = /\.(wav|mp3|aif)$/i.test(name);
       const still = /\.(png|jpg|psd)$/i.test(name);
       (bin ?? this.root).items.push(new Item(this.state, name, "clip", p, still ? 5 : 10, !audioOnly, !still));
@@ -1271,7 +1295,7 @@ export class Project {
 
 /** Puts a project item on a sequence (overwrite), as createOverwriteItemAction / createSequenceFromMedia do. */
 function placeOn(state: FakeState, seq: Sequence, item: Item, time: number, vi: number, ai: number, insert = false): void {
-  const len = (item.kind === "sequence" ? 10 : item.outPoint - item.inPoint) || 5;
+  const len = (item.kind === "sequence" ? item.duration || 10 : item.outPoint - item.inPoint) || 5;
   const put = (kind: "V" | "A", i: number) => {
     const track = seq.track(kind, i);
     if (insert) {

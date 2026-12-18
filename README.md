@@ -85,6 +85,7 @@ with the new ids. Times are seconds on the timeline (snapped to frames).
 | | `duck_music` | Volume keyframes that lower music under speech (transcript word timings, or the dialogue clips), with fades. |
 | | `beat_markers` | A music clip's tempo and beats (ffmpeg), as sequence markers. |
 | | `captions` | SRT / WebVTT from a clip's transcript, timed to the timeline (drag it onto the timeline for a caption track). |
+| | `titles` | Text on the picture with any words, font, size and colour: titles from lines, burned-in captions from a transcript (native text graphics, nested on a new top track). |
 | | `metadata` | XMP and project metadata get / set, metadata fields, purge the media cache, content credentials (C2PA). |
 | Whole | `new_project` / `close_project` | Create a project; close one (only with save or discard). |
 | | `import_from` | Sequences from another .prproj, compositions from an After Effects .aep. |
@@ -127,6 +128,7 @@ Errors are `{error:{code,message,hint}}` with `code` one of `NOT_FOUND`, `BAD_AR
 | `PRE_MOTION_PRESET_DIRS` | The newest installed Premiere's and Media Encoder's preset folders, `~/Documents/Adobe` | Where `find_presets` looks. |
 | `PRE_MOTION_FFMPEG` / `PRE_MOTION_FFPROBE` | found on `PATH` (and Homebrew's folders for ffmpeg) | ffmpeg for beats, export checks and delivery; ffprobe for reframe. |
 | `PRE_MOTION_WAIT_READY` | 1 | `0`: changes go to Premiere at once instead of waiting until it accepts them. |
+| `PRE_MOTION_TITLES_DIR` | `~/.pre-motion/titles` | Where `titles` writes the FCP XML it has Premiere import. |
 | `PRE_MOTION_BUSY_DIR` | `~/.pre-motion/busy` | While a call runs, `<pid>.json` ({pid, cmd, since}) is here: other plugins editing the timeline can pause meanwhile. |
 | `PRE_MOTION_BRIDGE_DIR` | `~/.pre-motion/bridges` | Must match the plugin's (it reads the default). |
 | `PRE_MOTION_DOCS_DIR` / `PRE_MOTION_DOCS_TREE_URL` / `PRE_MOTION_DOCS_RAW_URL` | `~/.pre-motion/docs`, Adobe's GitHub | Where `uxp_docs` caches and fetches Adobe's reference. |

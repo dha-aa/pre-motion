@@ -264,6 +264,19 @@ Export checks (0.7, live 27.0.0): a 9 s vertical edit (remove_silence, reframe, 
 H.264 Match Source preset in about 2 s; Premiere's file measured -18.1 LUFS, the delivery -14.0 (true peak -0.9),
 no black / frozen / silent stretches, length within 0.1 s of the sequence.
 
+## Text through FCP XML (2026-12-18, live 27.0.0)
+
+- Premiere's FCP XML (xmeml 4) importer turns a `generatoritem` "Text" (effectid Text) into a native text graphic
+  (AE.ADBE Text, clip named after the generator) WITH its text, font (PostScript name), size, colour: the one way to
+  put arbitrary text on the picture (`titles`, src/titles.ts). Any script renders with a font that has it (Arial left
+  Malayalam blank; NotoSansMalayalam-Bold worked). The Source Text still reads null through the API afterwards.
+- Measured on renders: a capital is ~0.0016 x frame height px per XML size unit (1080x1920: 20 -> 61 px; 1920x1080:
+  20 -> 36 px); origin vert puts the LAST line's baseline at height/2 + vert x height, lines stacking upward;
+  alignment 2 centres exactly; horiz is not exact (0.25 moved 22%); a line break is &#13; (&#10; is not one).
+- The titles land in a new sequence (the API can't move clips between sequences): it is nested on a new top track.
+- Caption tracks stay impossible: an imported SRT placed by overwrite, insert, a high track index, or
+  createSequenceFromMedia commits and makes no caption track (DATA media type tried too).
+
 ## Still to verify in real Premiere (needs edits)
 
 - Keyframe times on clips with speed != 1. Marker edits after the invalidation fix.

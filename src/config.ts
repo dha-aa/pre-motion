@@ -10,6 +10,9 @@ export const VERSION = pkg.version;
 /** Where each running server writes `<pid>.json` ({port, token}); the plugin reads this folder to find servers. */
 export const BRIDGE_DIR = process.env.PRE_MOTION_BRIDGE_DIR || join(homedir(), ".pre-motion", "bridges");
 
+/** Where the titles tool writes the FCP XML it has Premiere import (kept: the import refers to nothing in it after). */
+export const TITLES_DIR = process.env.PRE_MOTION_TITLES_DIR || join(homedir(), ".pre-motion", "titles");
+
 /** While a call runs, `<pid>.json` here says so ({pid, cmd, since}): other plugins editing the same timeline can
  * pause meanwhile. A file older than a few minutes is left from a crash. */
 export const BUSY_DIR = process.env.PRE_MOTION_BUSY_DIR || join(homedir(), ".pre-motion", "busy");

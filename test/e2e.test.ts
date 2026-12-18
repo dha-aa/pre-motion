@@ -18,7 +18,7 @@ const EXPECTED_TOOLS = [
   "get_item", "get_project", "get_sequence", "grade", "guide", "import_from", "import_media", "insert_mogrt", "list_effects",
   "measure_frames", "metadata", "new_project", "open_project", "place_clip", "preview_frame", "properties", "reframe", "remove_effect",
   "remove_silence", "review_edit", "run_script", "save_project", "selection", "set_clip", "set_param", "set_sequence", "set_track", "source_monitor",
-  "split_clip", "subsequence", "transcribe", "transition", "uxp_docs", "watch_events",
+  "split_clip", "subsequence", "titles", "transcribe", "transition", "uxp_docs", "watch_events",
 ];
 
 const hasFfmpeg = (() => {
@@ -65,6 +65,7 @@ async function startServer(env: Record<string, string> = {}, clientName = "e2e")
       PRE_MOTION_PRESET_DIRS: join(root, "presets"),
       PRE_MOTION_CONNECT_WAIT_MS: "300",
       PRE_MOTION_PREMIERE_PREFS: "0",
+      PRE_MOTION_TITLES_DIR: join(home, ".pre-motion", "titles"),
       // Never reach GitHub from tests.
       PRE_MOTION_DOCS_TREE_URL: "http://127.0.0.1:9/tree",
       PRE_MOTION_DOCS_RAW_URL: "http://127.0.0.1:9",
@@ -248,6 +249,23 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal((await s.call("captions", { clip: "V1.1", output: join(allowed, "x.txt") })).json.error.code, "BAD_ARGS");
   assert.equal((await s.call("captions", { clip: "V1.1", output: "/etc/x.srt" })).json.error.code, "FORBIDDEN");
 
+  // titles: an FCP XML Premiere imports as text graphics in a new sequence, nested on a new top track
+  const tl = await s.call("titles", { lines: [{ text: "Hello & <welcome>", start: 0.5, end: 2 }, { text: "Second", start: 2.5, end: 4, position: "lower_third" }] });
+  assert.equal(tl.isError, false, JSON.stringify(tl.json));
+  assert.deepEqual([tl.json.count, tl.json.first[0].text, tl.json.name], [2, "Hello & / <welcome>", "Titles - Short"], "12% of 1080 fits ~12 characters a line: wrapped");
+  assert.ok(tl.json.placed.some((id: string) => id.startsWith(tl.json.track + ".")), JSON.stringify(tl.json));
+  const xmls = readdirSync(join(home, ".pre-motion", "titles"));
+  assert.equal(xmls.length, 1);
+  const xml = readFileSync(join(home, ".pre-motion", "titles", xmls[0]), "utf8");
+  assert.match(xml, /<value>Hello &amp;&#13;&lt;welcome&gt;<\/value>/, "escaped, the wrapped lines joined by a carriage return");
+  assert.match(xml, /<start>15<\/start><end>60<\/end>/, "frames at the sequence's rate");
+  const nested = (await s.call("get_sequence", { tracks: [tl.json.track] })).json.tracks[0].clips;
+  assert.deepEqual(nested.map((c: { start: number }) => c.start), [0]);
+  // captions on the picture from the transcript
+  const bc = await s.call("titles", { from_clip: "V1.1", place: false });
+  assert.deepEqual([bc.json.count, bc.json.first[0].text, bc.json.placed], [1, "Hello there.", undefined]);
+  assert.equal((await s.call("titles", {})).json.error.code, "BAD_ARGS", "lines or from_clip");
+
   const found = await s.call("find_presets", { query: "h264 high", kind: "export" });
   assert.equal(found.json.presets.length, 1);
   assert.equal(found.json.presets[0].format, "H264");
@@ -272,7 +290,7 @@ test("an edit from import to preview and export, through the real bridge", async
   assert.equal(await code("transition", { clips: ["A1.1"] }), "UNSUPPORTED");
   assert.equal(await code("run_script", { code: "return 1" }), "FORBIDDEN");
   // One undo step per change; failed and refused calls left none.
-  assert.deepEqual(p.state.transactions, ["MCP: sequence settings", "MCP: place clip", "MCP: place clip", "MCP: add transition", "MCP: set clip", "MCP: set clip"]);
+  assert.deepEqual(p.state.transactions, ["MCP: sequence settings", "MCP: place clip", "MCP: place clip", "MCP: add transition", "MCP: set clip", "MCP: set clip", "MCP: place clip"], "the last: titles nested on its track");
   // close_project closes only the project it names, and only with save or discard.
   assert.equal(await code("close_project", { path: "/other/Other.prproj", discard: true }), "BAD_ARGS");
   assert.equal(await code("close_project", { path: "/projects/Test.prproj" }), "BAD_ARGS");

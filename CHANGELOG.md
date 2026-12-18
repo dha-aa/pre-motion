@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `titles`: text on the picture with any words, font, size and colour, in any script with a font that has it
+  (Malayalam checked live): titles from lines, or burned-in captions from a clip's transcript, sized to the frame and
+  placed above vertical apps' UI. Premiere's API can't set a title's text, but its FCP XML importer turns Text
+  generators into native text graphics: the tool writes that XML, has Premiere import it and nests the sequence it
+  makes on a new top track. Sizes and positions calibrated on rendered frames (27.0).
+
 Fewer failures, less waiting, smaller results (from the pre-motion calls in real editing sessions: 1,263 calls,
 236 errors).
 - `set_param` with keyframes failed 45% of the time ("no longer valid", after the first of its three changes) and

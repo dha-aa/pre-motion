@@ -12,6 +12,8 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startClient, type ScriptClient, type ToolResult } from "../../scripts/client.ts";
+import { decodePng } from "../../src/png.ts";
+import { capPx } from "../../src/titles.ts";
 
 if (!process.argv.includes("--yes")) {
   console.log("Runs edits in real Premiere, in a throwaway project it creates and then closes without saving.\nRun again with --yes to go ahead.");
@@ -117,7 +119,8 @@ try {
   let takeEnd = 0;
   if (speech) {
     await call("place_clip", { item_id: id.talk, time: 0 });
-    await call("transcribe", { action: "transcribe", item_id: id.talk, language: "en-us" });
+    const tr = await call("transcribe", { action: "transcribe", item_id: id.talk, language: "en-us" });
+    check("transcribe: Speech to Text gives the take's words", ok(tr) && tr.value.words?.length > 10, tr.value);
     const rs = await call("remove_silence", { clip: "V1.1" });
     takeEnd = rs.value.end;
     check("remove_silence: pieces back to back, the pauses gone", ok(rs) && rs.value.pieces >= 4 && rs.value.removed > 4, rs.value);
@@ -163,6 +166,34 @@ try {
   }
 
   // ------------------------------------------------ titles
+  // Text through FCP XML (native text graphics): measured on rendered frames, yellow on black
+  await call("create_sequence", { name: "Live titles", width: 1080, height: 1920, fps: 30 });
+  const yellow = (png: string) => {
+    const px = decodePng(Buffer.from(png, "base64"));
+    let [x0, y0, x1, y1] = [1e9, 1e9, -1, -1];
+    for (let y = 0; y < px.height; y++) for (let x = 0; x < px.width; x++) {
+      const k = (y * px.width + x) * 3;
+      if (px.rgb[k] > 180 && px.rgb[k + 1] > 140 && px.rgb[k + 2] < 90) [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
+    }
+    return x1 < 0 ? null : { cx: (x0 + x1) / 2, y1, h: y1 - y0 + 1, w: px.width, hgt: px.height };
+  };
+  const tl = await call("titles", { lines: [{ text: "HELLO", start: 0, end: 2 }], size: 12, color: [1, 0.85, 0] });
+  const tf = await call("preview_frame", { times: [1], width: 1080 });
+  const tb = tf.images[0] ? yellow(tf.images[0]) : null;
+  const cap = capPx(12, { width: 1080, height: 1920, fps: 30 });
+  check(
+    "titles: the text renders centred, at about the size asked, around the middle",
+    ok(tl) && !!tb && Math.abs(tb.cx - 540) < 30 && Math.abs(tb.h - cap) < cap * 0.3 && tb.y1 > 900 && tb.y1 < 1150,
+    { titles: tl.value, box: tb, cap },
+  );
+  if (speech) {
+    await call("place_clip", { item_id: id.talk, time: 0, video_track: "V1", audio_track: "A1" });
+    const bc = await call("titles", { from_clip: "V1.1", color: [1, 0.85, 0] });
+    const at = bc.value.first?.[0] ? (bc.value.first[0].start + bc.value.first[0].end) / 2 : 1;
+    const bf = await call("preview_frame", { times: [at], width: 1080 });
+    const bb = bf.images[0] ? yellow(bf.images[0]) : null;
+    check("titles from_clip: captions burned in low on the frame, above vertical apps' UI", ok(bc) && bc.value.count >= 3 && !!bb && bb.y1 > 1150 && bb.y1 < 0.8 * 1920, { titles: bc.value, box: bb });
+  } else skip("titles from_clip", "needs macOS say for a spoken take");
   const mogrt = (await call("find_presets", { kind: "mogrt", query: "basic title", limit: 1 })).value.presets?.[0];
   if (mogrt) {
     const ins = await call("insert_mogrt", { path: mogrt.path, time: 1, video_track: "V2" });
