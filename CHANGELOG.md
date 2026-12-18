@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-18)
+
+Fewer failures, leaner results, text on the picture, and rules to keep it that way. From 1,263 real pre-motion calls
+(17.8% errors) and a day of measuring Premiere live: retries that look objects up again, calls that stop when the
+server gives up, ranged placements that no longer stall Premiere, a queue that waits before changing anything,
+`split_clip` without a razor, `titles` (any text and burned-in captions), edits and reviews a fraction of their old
+size, an update check, a generated tool reference and enforced rules.
 
 - `CONTRIBUTING.md` rewritten as the rules for changing pre-motion, each with the incident behind it, and a checklist
   before a commit; the rules code can check are tests (`test/rules.test.ts`): a command that commits more than once
