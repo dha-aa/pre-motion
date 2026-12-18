@@ -48,6 +48,9 @@ By hand instead: `npm install && npm run build`, then `claude mcp add -s user pr
 
 ## Tools
 
+The full reference, every tool's description as the model reads it: [docs/tools.md](docs/tools.md) (generated from
+the server: `npm run docs`).
+
 Ids: sequences and project items have string ids from `get_project`. Clips are `V1.2` = track V1, 2nd clip from
 the left. The API gives clips no ids of their own, so these are positions: every edit returns the clips it changed,
 the ids that shifted and each track's clip count. Times are seconds on the timeline (snapped to frames).
@@ -107,7 +110,8 @@ the ids that shifted and each track's clip count. Times are seconds on the timel
 | Other | `guide` | Which tool does each job, and how-tos per area (cutting, motion, colour, audio, speech, titles, delivery) with example calls checked against the real schemas. No Premiere needed. |
 | | `batch` | Several calls in one request, all checked before any runs; `as` names a step for `"$name.items.0.id"`, `defaults` shares arguments. |
 | | `run_script` | JavaScript in the plugin with `ppro` and `project` (off unless `PRE_MOTION_ALLOW_SCRIPT=1`). |
-| | `uxp_docs` | Search and read Adobe's Premiere UXP reference (cached; the only tool that uses the network). |
+| | `uxp_docs` | Search and read Adobe's Premiere UXP reference (cached). |
+| | `check_for_updates` | Is a newer pre-motion release out (GitHub tags, checked once a day; `npm run update` installs it). |
 
 Errors are `{error:{code,message,hint}}` with `code` one of `NOT_FOUND`, `BAD_ARGS`, `PR_ERROR`, `BUSY`,
 `BRIDGE_DOWN`, `TIMEOUT`, `FORBIDDEN`, `UNSUPPORTED`.
@@ -118,7 +122,7 @@ Errors are `{error:{code,message,hint}}` with `code` one of `NOT_FOUND`, `BAD_AR
 |---|---|---|
 | `PRE_MOTION_ALLOWED_DIRS` | home, temp folder, `/Applications` | Folders path arguments may point into (`:`-separated). |
 | `PRE_MOTION_ALLOW_SCRIPT` | off | `1` enables `run_script`. |
-| `PRE_MOTION_TOOLS` | by client | `all` lists every tool, `core` leaves out the 19 rarely used ones (named in the instructions, listed by `load_tools`). By default Claude Code gets all (it loads definitions only when used), other clients the core: about 4,600 tokens less per request. |
+| `PRE_MOTION_TOOLS` | by client | `all` lists every tool, `core` leaves out the 20 rarely used ones (named in the instructions, listed by `load_tools`). By default Claude Code gets all (it loads definitions only when used), other clients the core: about 4,600 tokens less per request. |
 | `PRE_MOTION_TIMEOUT_MS` | 60000 | One command's time limit (the plugin stops a command the server gave up on). |
 | `PRE_MOTION_PATIENT_TIMEOUT_MS` | 120000 | The same while Premiere's Media Intelligence is on (read from Premiere's preferences): Premiere then refuses changes for up to ~30 s at a time, and the plugin retries that long. |
 | `PRE_MOTION_EXPORT_TIMEOUT_MS` | 1800000 | An export's time limit. |
@@ -131,6 +135,8 @@ Errors are `{error:{code,message,hint}}` with `code` one of `NOT_FOUND`, `BAD_AR
 | `PRE_MOTION_TITLES_DIR` | `~/.pre-motion/titles` | Where `titles` writes the FCP XML it has Premiere import. |
 | `PRE_MOTION_BUSY_DIR` | `~/.pre-motion/busy` | While a call runs, `<pid>.json` ({pid, cmd, since}) is here: other plugins editing the timeline can pause meanwhile. |
 | `PRE_MOTION_BRIDGE_DIR` | `~/.pre-motion/bridges` | Must match the plugin's (it reads the default). |
+| `PRE_MOTION_UPDATE_CHECK` | 1 | `0`: no update check (once a day, GitHub's release tags, in the background). |
+| `PRE_MOTION_UPDATE_URL` / `PRE_MOTION_UPDATE_CACHE` | GitHub's tags API, `~/.pre-motion/update.json` | Where the update check asks and keeps its answer (the panel reads it too). |
 | `PRE_MOTION_DOCS_DIR` / `PRE_MOTION_DOCS_TREE_URL` / `PRE_MOTION_DOCS_RAW_URL` | `~/.pre-motion/docs`, Adobe's GitHub | Where `uxp_docs` caches and fetches Adobe's reference. |
 | `PRE_MOTION_REGISTER` | on | `0`: the installer doesn't register with Claude Desktop / Claude Code. |
 

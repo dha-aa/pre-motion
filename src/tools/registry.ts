@@ -38,7 +38,7 @@ export interface ToolMeta {
   /** Defaults to true for tools that aren't read-only. */
   destructive?: boolean;
   idempotent?: boolean;
-  /** Reaches the network (only uxp_docs). */
+  /** Reaches the network (uxp_docs, check_for_updates). */
   openWorld?: boolean;
   /** What to do when the result is too large. */
   tooLargeHint?: string;
@@ -79,6 +79,8 @@ export class ToolRegistry {
   readonly runs = new Map<string, (args: unknown, signal?: AbortSignal) => Promise<unknown>>();
   /** Tools registered read-only: their plugin commands never wait for Premiere to accept changes. */
   readonly readOnly = new Set<string>();
+  /** Every tool's title and description (docs/tools.md is generated from them). */
+  readonly metas = new Map<string, ToolMeta>();
   private readonly server: McpServer;
   private readonly bridge: Bridge;
   /** The token meter (src/usage.ts): every result is counted; the panel shows the totals. */
@@ -94,6 +96,7 @@ export class ToolRegistry {
   tool<S extends z.ZodObject>(name: string, meta: ToolMeta, schema: S, run: (args: z.infer<S>, signal: AbortSignal) => Promise<unknown>): void {
     this.names.push(name);
     this.schemas.set(name, schema);
+    this.metas.set(name, meta);
     if (meta.readOnly) this.readOnly.add(name);
     this.runs.set(name, (args, signal) => run(args as z.infer<S>, signal ?? new AbortController().signal));
     const readOnly = meta.readOnly === true;

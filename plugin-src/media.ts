@@ -97,8 +97,10 @@ commands.edit_media = async (a) => {
     if (a.vr?.conform !== undefined) fi.setVrConform(a.vr.conform);
     if (a.vr?.horizontal_view !== undefined) fi.setVrHorzView(a.vr.horizontal_view);
     if (a.vr?.vertical_view !== undefined) fi.setVrVertView(a.vr.vertical_view);
-    const c = await clip();
-    await commit(p, "interpret footage", () => [c.createSetFootageInterpretationAction(fi)]);
+    let c = await clip();
+    await commit(p, "interpret footage", () => [c.createSetFootageInterpretationAction(fi)], async () => {
+      c = await clip();
+    });
     done.push("interpreted");
   }
   const simple: Array<[string, (c: ClipProjectItem) => Action]> = [];
@@ -112,8 +114,10 @@ commands.edit_media = async (a) => {
   else if (a.out !== undefined) simple.push(["out", (c) => c.createSetOutPointAction(tickAt(a.out))]);
   if (a.offline) simple.push(["offline", (c) => c.createSetOfflineAction()]);
   for (const [what, make] of simple) {
-    const c = await clip();
-    await commit(p, what, () => [make(c)]);
+    let c = await clip();
+    await commit(p, what, () => [make(c)], async () => {
+      c = await clip();
+    });
     done.push(what);
   }
   let subclip: Record<string, unknown> | undefined;
@@ -121,9 +125,11 @@ commands.edit_media = async (a) => {
     const s = a.subclip;
     const parent = (await findItem(p, a.item_id)).parent;
     const before = new Set((await parent.getItems()).map((i) => i.getId()));
-    const c = await clip();
+    let c = await clip();
     if (typeof c.createSubClipAction !== "function") fail("UNSUPPORTED", "Subclips need Premiere 26.3 or later.");
-    await commit(p, "subclip", () => [c.createSubClipAction(s.name, tickAt(s.start), tickAt(s.end), !!s.hard_boundaries, { takeVideo: s.video !== false, takeAudio: s.audio !== false })]);
+    await commit(p, "subclip", () => [c.createSubClipAction(s.name, tickAt(s.start), tickAt(s.end), !!s.hard_boundaries, { takeVideo: s.video !== false, takeAudio: s.audio !== false })], async () => {
+      c = await clip();
+    });
     const made = (await parent.getItems()).find((i) => !before.has(i.getId()));
     if (!made) fail("PR_ERROR", "Premiere did not make the subclip.");
     subclip = await itemInfo(made, "clip");

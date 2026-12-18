@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `CONTRIBUTING.md` rewritten as the rules for changing pre-motion, each with the incident behind it, and a checklist
+  before a commit; the rules code can check are tests (`test/rules.test.ts`): a command that commits more than once
+  refreshes its objects, read-only commands never change the project, edits return only what changed, the plugin
+  waits only through `pause`, one request at a time, no stdout on the server, no fixed sleeps. Following them fixed
+  `set_sequence` (it built its change from a sequence its size change had invalidated) and gave `edit_media`,
+  `subsequence` and `app_settings` refreshes; two polls became cancellable.
+
+- Update check (ported from ae-motion): once a day, in the background, the newest release tag (vX.Y.Z) on GitHub;
+  `get_project` says once a session when a newer pre-motion is out, the panel shows it, `check_for_updates` asks
+  (`force` for now), `npm run update` checks out the newest release and runs the installer
+  (`PRE_MOTION_UPDATE_CHECK=0` turns the check off).
+- `docs/tools.md`, the full tool reference, generated from the server's registered tools (`npm run docs`): every
+  tool's description as the model reads it, grouped as the guide's map; a test fails when it is out of date.
+
 - Results as lean as ae-motion's: an edit returns only the clips it placed or changed, `moved` for ids that
   shifted ("V1.3-V1.8 -> V1.4-V1.9") and each track's `count`, not every clip on the track (place_clip averaged 3.6k
   characters, ae-motion's add_layer 41). `review_edit` lists the rules to fix once (`warn`), gives each rule's fix

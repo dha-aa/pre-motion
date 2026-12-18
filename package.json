@@ -32,7 +32,9 @@
     "test": "npm run build && node --test test/*.test.ts",
     "test:live": "npm run build && node test/live/run.ts --yes",
     "package": "node scripts/package-plugin.ts",
-    "media-intelligence": "node scripts/media-intelligence.ts"
+    "media-intelligence": "node scripts/media-intelligence.ts",
+    "docs": "node scripts/tools-doc.ts",
+    "update": "node scripts/update.ts"
   },
   "engines": {
     "node": ">=22.18"

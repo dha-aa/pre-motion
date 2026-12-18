@@ -8,6 +8,10 @@ import type { ToolRegistry } from "./registry.ts";
 import { itemId, LABELS } from "./schemas.ts";
 import { guideState } from "../guide.ts";
 import { mediaIntelligenceOn } from "../premiere-prefs.ts";
+import { knownUpdate } from "../update.ts";
+
+/** Said once a session, on the first get_project, when a newer release is known (src/update.ts). */
+let toldUpdate = false;
 
 /** Said once a session, on the first get_project, while Media Intelligence is on. */
 let toldMediaIntelligence = false;
@@ -87,6 +91,11 @@ export function registerProjectTools(r: ToolRegistry): void {
       if (!res || typeof res !== "object") return res;
       let out = res as Record<string, unknown>;
       if (!guideState.read) out = { ...out, guide: "Call guide first: which tool does each job, with checked examples (no Premiere needed)." };
+      const update = toldUpdate ? null : knownUpdate();
+      if (update?.update_available) {
+        toldUpdate = true;
+        out = { ...out, update: `pre-motion ${update.latest} is out (this is ${update.current}). Tell the user once: ${update.how}.` };
+      }
       if (!toldMediaIntelligence && PREMIERE_PREFS_CHECK && mediaIntelligenceOn()) {
         toldMediaIntelligence = true;
         out = { ...out, premiere_settings: MEDIA_INTELLIGENCE_NOTE };

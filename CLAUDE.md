@@ -2,6 +2,10 @@
 
 MCP server driving a live Premiere Pro through a UXP plugin. Architecture, setup and tools: `README.md`.
 
+**Before changing code, follow `CONTRIBUTING.md`**: strict rules, each backed by an incident, and the checklist
+before a commit. The ones code can check are tests (`test/rules.test.ts`, named by rule number): when one fails, read
+the rule, don't loosen the test.
+
 ## Commands
 
 ```bash
@@ -25,7 +29,10 @@ npm run typecheck
   ported from ae-motion) · `src/visibility.ts` which tools tools/list shows (Claude Code all; other clients the
   core, the rest named in the instructions and listed by load_tools) · `src/usage.ts` the token meter (results and
   the tool list, sent to the panel as `usage` messages) · `src/premiere-prefs.ts` Premiere's preferences file
-  (Media Intelligence: `scripts/media-intelligence.ts`, the installer, get_project's note).
+  (Media Intelligence: `scripts/media-intelligence.ts`, the installer, get_project's note) · `src/update.ts` the update
+  check (GitHub tags, once a day, `~/.pre-motion/update.json`, read by get_project, check_for_updates and the panel;
+  `scripts/update.ts` = `npm run update`) · `scripts/tools-doc.ts` writes `docs/tools.md` (`npm run docs`; the docs
+  test fails when stale: run it after changing a tool's title or description).
 - `scripts/`: `install.sh` (build, check, package, register), `register.ts` (Claude Desktop / Claude Code),
   `check.ts [--premiere]`, `client.ts` (stdio client for scripts and the live tests), `call.ts`, `build-plugin.ts`,
   `package-plugin.ts`. `test/live/run.ts`: the live tests (`npm run test:live`).
@@ -54,7 +61,7 @@ npm run typecheck
   `CONTRIBUTING.md`; `test/docs.test.ts` checks links, the README tool table and the settings table.
 - Adding a tool: a schema in `src/tools/`, a command of the same name in `plugin-src/` (bridged tools), tests,
   `EXPECTED_TOOLS` in `test/e2e.test.ts`, a row in `TOOL_MAP` (`src/guide.ts`; test/guide.test.ts fails without
-  it), the README table and a CHANGELOG line. Example calls in the guide are checked against the schemas.
+  it), the README table, `npm run docs` (docs/tools.md) and a CHANGELOG line. Example calls in the guide are checked against the schemas.
 - Every change goes through `commit(p, name, () => actions)` (core.ts): actions are created inside
   `project.lockedAccess` (required since 26.3; the fake throws otherwise) and committed as one undo step. Reads stay
   outside. Only `delete_clips` and `insert_mogrt` call `lockedAccess` themselves (callback-scoped selection, no
@@ -233,6 +240,13 @@ insert_mogrt, uxp_docs.
   mid-command used to leave half-done edits (remove_silence: the take deleted, the pieces not laid). NOT YET PROVEN
   LIVE: an A/B against `PRE_MOTION_WAIT_READY=0` (server sends no `changes`) was cut short by a crash. Run it first
   in a fresh Premiere (restart, then alternate 0 / 1 several times) before relying on it.
+- REFUSALS BUILD UP OVER A SESSION (measured 2026-12-18, same 30 s test: a rename, then building an action on the
+  same clip at 0 / 0.3 / 1.3 / 4.3 s): refused 22 of 24 in a Premiere up for hours of live runs, 13 of 24 after
+  reloading only the plugin, 7 of 24 after restarting Premiere. Not stale objects on our side: a sequence found
+  again was refused exactly like the old one. Even a fresh Premiere refuses changes to a clip for 1-4 s+ after it
+  changed, now and then: with Media Intelligence off (quick mode, ~8 s of retries) that still ends some multi-step
+  crafts (remove_silence laid 4 of 5 pieces). Not tried yet: patient retries for every multi-commit command, and
+  telling the user to restart Premiere when refusals pile up.
 - Premiere 27.0 crashed four times on 2026-12-18 during heavy live testing (one Premiere session, dozens of runs):
   the scripting event queue (InitializePendingAdapter), Core ML (Media Intelligence), V8 GC phantom callbacks, and a
   UXP timer callback (napi_call_function from torq createTimersObject). Live results swung 14-24/24 under the same

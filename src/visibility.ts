@@ -25,6 +25,7 @@ export const MORE = [
   "watch_events",
   "uxp_docs",
   "run_script",
+  "check_for_updates",
 ] as const;
 
 const DEFERS_TOOLS = /claude[-_ ]?code/i;

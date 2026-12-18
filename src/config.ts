@@ -2,10 +2,20 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 
 export const VERSION = pkg.version;
+
+/** The checkout this server runs from (src/ or dist/ is one level down). */
+export const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+
+/** The update check (src/update.ts): once a day, GitHub's release tags; PRE_MOTION_UPDATE_CHECK=0 turns it off. */
+export const UPDATE_CHECK = process.env.PRE_MOTION_UPDATE_CHECK !== "0";
+export const UPDATE_URL = process.env.PRE_MOTION_UPDATE_URL || "https://api.github.com/repos/dha-aa/pre-motion/tags?per_page=100";
+/** Its cached answer, which the panel reads too. */
+export const UPDATE_CACHE = process.env.PRE_MOTION_UPDATE_CACHE || join(homedir(), ".pre-motion", "update.json");
 
 /** Where each running server writes `<pid>.json` ({port, token}); the plugin reads this folder to find servers. */
 export const BRIDGE_DIR = process.env.PRE_MOTION_BRIDGE_DIR || join(homedir(), ".pre-motion", "bridges");

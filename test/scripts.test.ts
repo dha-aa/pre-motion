@@ -32,7 +32,7 @@ test("register: node is found on PATH as an absolute path (Claude Desktop starts
 });
 
 test("check: the built server starts and lists its tools", () => {
-  const out = execFileSync(process.execPath, ["scripts/check.ts"], { encoding: "utf8", env: { ...process.env, PRE_MOTION_BRIDGE_DIR: mkdtempSync(join(tmpdir(), "prm-chk-")) } });
+  const out = execFileSync(process.execPath, ["scripts/check.ts"], { encoding: "utf8", env: { ...process.env, PRE_MOTION_UPDATE_CHECK: "0", PRE_MOTION_BRIDGE_DIR: mkdtempSync(join(tmpdir(), "prm-chk-")) } });
   assert.match(out, /^Server: starts and lists \d+ tools \(v\d+\.\d+\.\d+\)\./);
   assert.match(out, /ffmpeg/);
 });

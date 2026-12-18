@@ -69,8 +69,10 @@ commands.subsequence = async (a) => {
   const fresh = await findSequence(p, seq.guid.toString());
   const made = await fresh.createSubsequence(a.all_tracks !== false);
   // The range was only for this: the sequence gets its own in/out back (createSubsequence uses them, seen live).
-  const back = await findSequence(p, seq.guid.toString());
-  await commit(p, "restore in/out", () => [back.createSetInPointAction(was[0]), back.createSetOutPointAction(was[1])]);
+  let back = await settled(() => findSequence(p, seq.guid.toString()));
+  await commit(p, "restore in/out", () => [back.createSetInPointAction(was[0]), back.createSetOutPointAction(was[1])], async () => {
+    back = await findSequence(p, seq.guid.toString());
+  });
   if (!made) fail("PR_ERROR", "Premiere did not make the subsequence.");
   await renameSequence(p, made, a.name);
   return sequenceSummary(await findSequence(p, made.guid.toString()));
@@ -165,7 +167,7 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, ms = 3000
   const end = Date.now() + ms;
   let v = await read();
   while (!ok(v) && Date.now() < end) {
-    await new Promise((r) => setTimeout(r, 100));
+    await pause(100, "the Source Monitor");
     v = await read();
   }
   return v;
@@ -234,9 +236,15 @@ commands.app_settings = async (a) => {
   }
   if (a.pause_growing !== undefined && !(await p.pauseGrowing(a.pause_growing))) fail("PR_ERROR", "Premiere did not change growing-media refresh.");
   if (a.ingest !== undefined) {
-    const ing = await PS.getIngestSettings(p);
-    await ing.setIngestEnabled(a.ingest);
-    await commit(p, "ingest", () => [PS.createSetIngestSettingsAction(p, ing)]);
+    const read = async () => {
+      const s = await PS.getIngestSettings(p);
+      await s.setIngestEnabled(a.ingest);
+      return s;
+    };
+    let ing = await read();
+    await commit(p, "ingest", () => [PS.createSetIngestSettingsAction(p, ing)], async () => {
+      ing = await read();
+    });
   }
   const preferences: Record<string, string> = {};
   for (const [k, key] of Object.entries(PREFS)) preferences[k] = ppro.AppPreference.getValue(constant("PreferenceKey", key));

@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { Bridge } from "../src/bridge.ts";
 import { createServer } from "../src/server.ts";
+import { toolsDoc } from "../scripts/tools-doc.ts";
 
 const root = new URL("../", import.meta.url);
 const read = (p: string) => readFileSync(new URL(p, root), "utf8");
@@ -50,4 +51,8 @@ test("every PRE_MOTION_ setting the code reads is documented", () => {
   }
   const missing = [...used].filter((v) => !readme.includes("`" + v + "`"));
   assert.deepEqual(missing, []);
+});
+
+test("docs/tools.md is the server's tools as registered (npm run docs writes it)", () => {
+  assert.equal(readFileSync(new URL("../docs/tools.md", import.meta.url), "utf8"), toolsDoc(), "docs/tools.md is out of date: npm run docs");
 });

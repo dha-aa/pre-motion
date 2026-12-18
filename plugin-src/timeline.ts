@@ -398,7 +398,7 @@ async function graphicsLoaded(seq: Sequence, ids: string[]): Promise<boolean> {
     last = sig;
     // Settled: with a text effect, two unchanged reads; a template without one, ten (1.5 s).
     if (same >= (text ? 2 : 10)) return true;
-    await new Promise((r) => setTimeout(r, 150));
+    await pause(150, "the template loading");
   }
   return false;
 }

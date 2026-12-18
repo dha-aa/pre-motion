@@ -29,6 +29,7 @@ export const TOOL_MAP: [area: string, rows: [tool: string, use: string][]][] = [
     ["batch", 'several steps in one call; name a step with as and pass "$name.path" (or "$2.path") from its result'],
     ["load_tools", "list the tools your client doesn't list yet (named in the instructions)"],
     ["uxp_docs", "Adobe's Premiere UXP reference, before writing run_script code"],
+    ["check_for_updates", "is a newer pre-motion release out (get_project says so by itself once a session)"],
     ["run_script", "raw UXP JavaScript; last resort when no tool covers it, off unless PRE_MOTION_ALLOW_SCRIPT=1"],
   ]],
   ["Project and media", [

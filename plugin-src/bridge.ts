@@ -55,6 +55,8 @@ interface Conn {
 const conns = new Map<string, Conn>();
 let bridgeDir = "";
 let scanError = "";
+/** A newer release the server found (~/.pre-motion/update.json, src/update.ts), shown under the status. */
+let updateLine = "";
 
 function onMessage(ws: WebSocket, text: string): void {
   let m: { type?: string; id?: number; cmd?: string; args?: Args; changes?: boolean };
@@ -112,6 +114,15 @@ async function scan(): Promise<void> {
     // The folder appears when the first server starts.
     scanError = /no such|not found|ENOENT|-2\b/i.test(toErr(e).message) ? "" : toErr(e).message;
   }
+  try {
+    const u = JSON.parse(await ufs.readFile("file:" + bridgeDir.replace(/\/bridges$/, "") + "/update.json", { encoding: "utf-8" })) as { latest?: string | null; current?: string };
+    const v = (s?: string | null) => (s ?? "").split(".").map(Number);
+    const [a, b] = [v(u.latest), v(u.current)];
+    const newer = u.latest && u.current && (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0;
+    updateLine = newer ? `pre-motion ${u.latest} is out: npm run update in its folder` : "";
+  } catch {
+    updateLine = ""; // not checked yet
+  }
   for (const [name, c] of conns) {
     if (names.indexOf(name) < 0) {
       if (c.ws) c.ws.close();
@@ -147,6 +158,8 @@ function render(activity?: string): void {
       ? "Can't read " + bridgeDir + ": " + scanError
       : (activity || (lastCommand ? "Last: " + lastCommand : "v" + PLUGIN_VERSION)) + (patient ? " (patient: Media Intelligence on)" : "");
   }
+  const upd = document.getElementById("update");
+  if (upd) upd.textContent = updateLine;
   const meter = document.getElementById("usage");
   if (meter) {
     let calls = 0;

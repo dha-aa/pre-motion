@@ -1,7 +1,8 @@
 // guide (which tool does what), batch (several tool calls in one), run_script (the escape hatch) and uxp_docs
 // (Adobe's reference).
 import * as z from "zod/v4";
-import { ALLOW_SCRIPT, DOCS } from "../config.ts";
+import { ALLOW_SCRIPT, DOCS, VERSION } from "../config.ts";
+import { checkForUpdates } from "../update.ts";
 import { Docs, sections, sectionText } from "../docs.ts";
 import { guideState, guideText, TOPICS, type Topic } from "../guide.ts";
 import { ToolError, toErrorBody } from "../errors.ts";
@@ -216,6 +217,19 @@ export function registerMetaTools(r: ToolRegistry): void {
       }
       return { done: results.length, results: dropSuperseded(results) };
     },
+  );
+
+  r.tool(
+    "check_for_updates",
+    {
+      title: "Check for updates",
+      description:
+        "Whether a newer pre-motion release exists (GitHub version tags): current and latest versions, update_available and, when there is one, how to update. Uses the day's cached answer unless force. Off when PRE_MOTION_UPDATE_CHECK=0.",
+      readOnly: true,
+      openWorld: true,
+    },
+    z.strictObject({ force: z.boolean().default(false).describe("Ask GitHub now, not the day's cached answer") }),
+    async (a) => (await checkForUpdates(a.force)) ?? { current: VERSION, disabled: true, note: "Update checks are off (PRE_MOTION_UPDATE_CHECK=0)." },
   );
 
   r.tool(

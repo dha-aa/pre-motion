@@ -12,7 +12,7 @@ import { decodePng } from "../src/png.ts";
 import { loadPlugin } from "./plugin-harness.ts";
 
 const EXPECTED_TOOLS = [
-  "add_marker", "animate", "app_settings", "apply_effect", "batch", "beat_markers", "captions", "check_export", "close_project", "create_bin", "create_sequence",
+  "add_marker", "animate", "app_settings", "apply_effect", "batch", "beat_markers", "captions", "check_export", "check_for_updates", "close_project", "create_bin", "create_sequence",
   "cut_to_beat", "delete_clips", "detect_scenes", "duck_music", "duplicate_clip", "duplicate_sequence", "edit_item", "edit_keyframes",
   "edit_marker", "edit_media", "encode", "export_sequence", "export_timeline", "find_presets", "get_clip",
   "get_item", "get_project", "get_sequence", "grade", "guide", "import_from", "import_media", "insert_mogrt", "list_effects",
@@ -65,6 +65,7 @@ async function startServer(env: Record<string, string> = {}, clientName = "e2e")
       PRE_MOTION_PRESET_DIRS: join(root, "presets"),
       PRE_MOTION_CONNECT_WAIT_MS: "300",
       PRE_MOTION_PREMIERE_PREFS: "0",
+      PRE_MOTION_UPDATE_CHECK: "0",
       PRE_MOTION_TITLES_DIR: join(home, ".pre-motion", "titles"),
       // Never reach GitHub from tests.
       PRE_MOTION_DOCS_TREE_URL: "http://127.0.0.1:9/tree",

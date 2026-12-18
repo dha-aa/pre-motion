@@ -158,22 +158,34 @@ commands.set_sequence = async (a) => {
   const rate = await frameRate(seq);
   if (a.activate) await activate(p, seq);
   await applySize(p, seq, a);
-  const item = a.name !== undefined ? await seq.getProjectItem() : null;
-  await commit(p, "set sequence", () => {
-    const actions: Action[] = [];
-    if (item) actions.push(item.createSetNameAction(a.name));
-    if (a.in !== undefined) actions.push(seq.createSetInPointAction(tickAt(a.in, rate)));
-    if (a.out !== undefined) actions.push(seq.createSetOutPointAction(tickAt(a.out, rate)));
-    return actions;
-  });
+  // applySize may have committed: the sequence and its item are looked up again (a changed object stays invalid)
+  let cur = await settled(() => findSequence(p, seq.guid.toString()));
+  let item = a.name !== undefined ? await cur.getProjectItem() : null;
+  await commit(
+    p,
+    "set sequence",
+    () => {
+      const actions: Action[] = [];
+      if (item) actions.push(item.createSetNameAction(a.name));
+      if (a.in !== undefined) actions.push(cur.createSetInPointAction(tickAt(a.in, rate)));
+      if (a.out !== undefined) actions.push(cur.createSetOutPointAction(tickAt(a.out, rate)));
+      return actions;
+    },
+    async () => {
+      cur = await findSequence(p, seq.guid.toString());
+      item = a.name !== undefined ? await cur.getProjectItem() : null;
+    },
+  );
   if (a.work_area) {
     if (!ppro.WorkAreaUtils) fail("UNSUPPORTED", "Setting the work area needs Premiere 26.5 or later.");
     if (!ppro.WorkAreaUtils.setWorkAreaInOutPoints(seq, tickAt(a.work_area[0], rate), tickAt(a.work_area[1], rate))) fail("PR_ERROR", "Premiere did not set the work area.");
   }
   if (a.playhead !== undefined && !(await seq.setPlayerPosition(tickAt(a.playhead, rate)))) fail("PR_ERROR", "Premiere did not move the playhead.");
   if (a.zero_point !== undefined) {
-    const fresh = await findSequence(p, seq.guid.toString());
-    await commit(p, "zero point", () => [fresh.createSetZeroPointAction(tickAt(a.zero_point, rate))]);
+    let fresh = await settled(() => findSequence(p, seq.guid.toString()));
+    await commit(p, "zero point", () => [fresh.createSetZeroPointAction(tickAt(a.zero_point, rate))], async () => {
+      fresh = await findSequence(p, seq.guid.toString());
+    });
   }
   if (a.close) {
     if (typeof p.closeSequence !== "function") fail("UNSUPPORTED", "Closing a sequence needs Premiere 26.2 or later.");
