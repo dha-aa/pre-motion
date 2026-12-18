@@ -383,27 +383,36 @@ test("add_marker times: many markers in one undo step, coloured in one more (doz
   assert.equal(one.name, "Drop");
 });
 
-test("quick and patient modes: Premiere refusing for ~24 s fails fast normally; while Media Intelligence is on the plugin waits it out and says so", async () => {
+test("long retries once a change is made, and always in patient mode; a restart hint when Premiere keeps holding calls up", async () => {
   const { run, a, state, plugin } = await setup();
   await run.place_clip({ item_id: a, time: 0 });
   const keys = { clip: "V1.1", effect: "Motion", param: "Scale", keyframes: [{ time: 0, value: 100 }, { time: 2, value: 110 }] };
-  // quick (the default): ~8 s of retries in Premiere (0.8 s here, waits scaled by 0.1), then the error
-  assert.equal(plugin.isPatient(), false);
-  let refusals = 10; // about 24 s of retries in Premiere, 2.4 s here
-  state.refuse = (what: string) => what === "createAddKeyframeAction" && refusals-- > 0;
-  const started = Date.now();
-  await rejects(run.set_param(keys), "PR_ERROR", /no longer valid/);
-  assert.ok(Date.now() - started < 1500, "gave up after the quick retries");
-  // patient: the server says Media Intelligence is on
   const ws = { readyState: 1, send: () => {} };
+  assert.equal(plugin.isPatient(), false);
+  // quick mode, a LATER change refused ~24 s (2.4 s here, waits scaled by 0.1): the command has changed something,
+  // so it waits it out rather than stop halfway (remove_silence stopped after 4 of 5 pieces with ~8 s of retries)
+  let refusals = 10;
+  state.refuse = (what: string) => what === "createAddKeyframeAction" && refusals-- > 0;
+  const r = await run.set_param(keys);
+  assert.deepEqual(r.param.keyframes, [0, 2]);
+  assert.deepEqual(r.waited.on, ["add keyframes"]);
+  assert.equal(r.waited.restart, undefined, "one held-up call is no pattern");
+  // patient (Media Intelligence on): the FIRST change refused ~24 s is waited out too
   plugin.onMessage(ws, JSON.stringify({ type: "mode", patient: true }));
   assert.equal(plugin.isPatient(), true);
   refusals = 10;
-  const r = await run.set_param(keys);
+  state.refuse = (what: string) => what === "createSetTimeVaryingAction" && refusals-- > 0;
+  const r2 = await run.set_param(keys);
+  assert.deepEqual(r2.waited.on, ["clear keyframes"]);
+  // a third held-up call within 10 minutes: suggest restarting Premiere, once
+  refusals = 10;
+  state.refuse = (what: string) => what === "createAddKeyframeAction" && refusals-- > 0;
+  const r3 = await run.set_param(keys);
+  assert.match(r3.waited.restart ?? "", /restarts Premiere.*22 of 24.*7 of 24/);
+  refusals = 10;
+  const r4 = await run.set_param(keys);
+  assert.equal(r4.waited.restart, undefined, "said once in 10 minutes");
   state.refuse = undefined;
-  assert.deepEqual(r.param.keyframes, [0, 2]);
-  assert.deepEqual(r.waited.on, ["add keyframes"]);
-  assert.ok(r.waited.s > 2);
   const quick = await run.set_param({ clip: "V1.1", effect: "Motion", param: "Scale", value: 100 });
   assert.equal(quick.waited, undefined, "no note on a quick call");
   // refused for good: the error says how long Premiere refused, and where to look
@@ -443,6 +452,13 @@ test("changes wait in the queue until Premiere accepts them (checked without cha
   assert.equal(r2.error?.code, "BUSY");
   assert.match(r2.error?.message ?? "", /nothing was changed/);
   assert.equal(state.transactions.length, before2);
+  // a craft's step (patient) waits like patient mode, though the mode is quick: a 2.5 s refusal (25 s in Premiere)
+  const until2 = Date.now() + 2500;
+  state.refuse = () => Date.now() < until2;
+  plugin.onMessage(ws, JSON.stringify({ type: "call", id: 4, cmd: "set_param", args: kf, changes: true, patient: true }));
+  const r4 = await reply(4);
+  assert.equal(r4.type, "result", JSON.stringify(r4.error));
+  state.refuse = () => true;
   // a read runs at once, refusals or not
   plugin.onMessage(ws, JSON.stringify({ type: "call", id: 3, cmd: "get_sequence", args: {} }));
   assert.equal((await reply(3)).type, "result");

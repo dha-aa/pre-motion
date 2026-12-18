@@ -14,7 +14,8 @@ an existing tool or option before adding one.
 1. **General tools, not use-case tools.** A new capability is an option on an existing tool or one general tool,
    never a tool per scenario. Ask: does this work for cases nobody mentioned yet?
 2. **Measure before and after.** A change made to fix failures or cost names its numbers: the error rate or the
-   characters a result, from real sessions (the transcripts) or a live run, before and after. *Incident: a day of
+   characters a result, from real sessions (`npm run usage-report`, `--since` the release) or a live run, before and
+   after. *Incident: a day of
    "fixes" for refusals that were Premiere's Media Intelligence and another plugin; measuring each kind of edit
    alone found both in minutes.*
 3. **Results stay lean.** Return ids and what changed, never whole objects; leave out defaults; say a thing once

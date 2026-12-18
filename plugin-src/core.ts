@@ -85,7 +85,26 @@ let waitScale = 1;
  * BACKOFF (~30 s); otherwise QUICK_TRIES (~8 s), so a real failure comes back sooner. */
 let patient = false;
 const QUICK_TRIES = 7;
-const tries = () => (patient ? BACKOFF.length : QUICK_TRIES);
+/** Commits made when the running command started: after its first change, stopping halfway costs more than waiting
+ * (a half-done edit on the user's timeline), so its later changes get the whole BACKOFF even in quick mode. Measured
+ * live (27.0, Media Intelligence off): a fresh Premiere still refuses changes to a clip for 1-4 s+ now and then, and
+ * ~8 s of retries ended remove_silence after 4 of 5 pieces. A server-side craft's steps come patient too. */
+let callStart = 0;
+const tries = () => (patient || current?.patient || commits > callStart ? BACKOFF.length : QUICK_TRIES);
+
+/** When calls were held up by Premiere over 5 s (last 10 minutes): refusals build up over a long session, and a
+ * Premiere restart clears most of it (measured: 22 of 24 refused, 7 of 24 after a restart). */
+const heldUp: number[] = [];
+let restartToldAt = 0;
+const RESTART_WINDOW = 10 * 60_000;
+function restartHint(heldS: number): string | undefined {
+  const now = Date.now();
+  if (heldS > 5 * waitScale) heldUp.push(now);
+  while (heldUp.length && now - heldUp[0] > RESTART_WINDOW) heldUp.shift();
+  if (heldUp.length < 3 || now - restartToldAt < RESTART_WINDOW) return undefined;
+  restartToldAt = now;
+  return `Premiere has held up ${heldUp.length} calls in 10 minutes. Refusals build up over a long session: suggest the user saves and restarts Premiere (measured: refused 22 of 24 times before a restart, 7 of 24 after).`;
+}
 
 /** Transactions committed so far, by any command: a command that failed before committing any changed nothing. */
 let commits = 0;
@@ -93,7 +112,7 @@ let commits = 0;
 /** The command running now (set by the queue, bridge.ts). The server cancels it when it stops waiting (its timeout):
  * the command then stops at its next wait or commit instead of holding the queue, which made every later call time
  * out too (seen in real use: runs of 11 timeouts, reads answered after 80-125 s). */
-let current: { cancelled: boolean; ws?: unknown; id?: number } | null = null;
+let current: { cancelled: boolean; ws?: unknown; id?: number; patient?: boolean } | null = null;
 
 function stopIfCancelled(): void {
   if (current?.cancelled) {
@@ -155,7 +174,7 @@ async function acceptsChanges(): Promise<boolean> {
  * ~10 s, ~45 s in patient mode; then BUSY with nothing changed. */
 async function untilReady(): Promise<void> {
   const started = Date.now();
-  const budget = patient ? 45_000 : 10_000;
+  const budget = patient || current?.patient ? 45_000 : 10_000; // a craft's steps wait like patient mode
   for (let step = 250; ; step = Math.min(step * 2, 2000)) {
     if (await acceptsChanges()) return;
     if (Date.now() - started > budget * waitScale) {
@@ -181,11 +200,13 @@ async function runCommand(fn: (a: Args) => Promise<unknown>, args: Args, changes
   if (changes) await untilReady();
   const waited = (r: unknown) => {
     const s = (Date.now() - started) / 1000;
-    if (s > 2 && waitedOn.length && r && typeof r === "object" && !Array.isArray(r)) return { ...(r as object), waited: { s: round(s, 10), on: waitedOn } };
+    const restart = waitedOn.length ? restartHint(s) : undefined;
+    if (s > 2 && waitedOn.length && r && typeof r === "object" && !Array.isArray(r)) return { ...(r as object), waited: { s: round(s, 10), on: waitedOn, ...(restart ? { restart } : {}) } };
     return r;
   };
   for (let i = 0; ; i++) {
     const before = commits;
+    callStart = commits;
     try {
       return waited(await fn(args));
     } catch (e) {
@@ -197,8 +218,10 @@ async function runCommand(fn: (a: Args) => Promise<unknown>, args: Args, changes
       }
       const s = (Date.now() - started) / 1000;
       const busy = s > 2 && waitedOn.length ? ` Premiere refused changes for ${round(s, 10)} s (${waitedOn.join(", ")}): it may be analysing newly imported media (Media Intelligence), which ends by itself: read the target again, then retry in a minute.` : "";
-      if (made) fail(err.code, `${err.message} (Premiere had already made ${made} change${made > 1 ? "s" : ""} for this call)`, `Part of it was done: read the result's target again (get_sequence, get_clip) before retrying.${busy} ${err.hint ?? ""}`.trim());
-      if (busy) fail(err.code, err.message, `${err.hint ?? ""}${busy}`.trim());
+      const restart = waitedOn.length ? restartHint(s) : undefined;
+      const more = `${busy}${restart ? " " + restart : ""}`;
+      if (made) fail(err.code, `${err.message} (Premiere had already made ${made} change${made > 1 ? "s" : ""} for this call)`, `Part of it was done: read the result's target again (get_sequence, get_clip) before retrying.${more} ${err.hint ?? ""}`.trim());
+      if (more) fail(err.code, err.message, `${err.hint ?? ""}${more}`.trim());
       throw e;
     }
   }

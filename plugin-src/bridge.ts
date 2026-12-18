@@ -9,6 +9,8 @@ interface Job {
   args: Args;
   /** It changes the project: it waits until Premiere accepts changes first (core.ts untilReady). */
   changes: boolean;
+  /** A step of a server-side craft: every change gets the long retries (core.ts tries). */
+  patient: boolean;
   cancelled: boolean;
 }
 
@@ -59,14 +61,14 @@ let scanError = "";
 let updateLine = "";
 
 function onMessage(ws: WebSocket, text: string): void {
-  let m: { type?: string; id?: number; cmd?: string; args?: Args; changes?: boolean };
+  let m: { type?: string; id?: number; cmd?: string; args?: Args; changes?: boolean; patient?: boolean };
   try {
     m = JSON.parse(text);
   } catch {
     return;
   }
   if (m.type === "call" && typeof m.id === "number" && typeof m.cmd === "string") {
-    queue.push({ ws, id: m.id, cmd: m.cmd, args: m.args || {}, changes: m.changes === true, cancelled: false });
+    queue.push({ ws, id: m.id, cmd: m.cmd, args: m.args || {}, changes: m.changes === true, patient: m.patient === true, cancelled: false });
     void pump();
   } else if (m.type === "cancel") {
     // a queued job is dropped; the running one stops at its next wait or commit (core.ts, stopIfCancelled)

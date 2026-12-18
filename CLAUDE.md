@@ -32,7 +32,9 @@ npm run typecheck
   (Media Intelligence: `scripts/media-intelligence.ts`, the installer, get_project's note) · `src/update.ts` the update
   check (GitHub tags, once a day, `~/.pre-motion/update.json`, read by get_project, check_for_updates and the panel;
   `scripts/update.ts` = `npm run update`) · `scripts/tools-doc.ts` writes `docs/tools.md` (`npm run docs`; the docs
-  test fails when stale: run it after changing a tool's title or description).
+  test fails when stale: run it after changing a tool's title or description) · `scripts/usage-report.ts` the error
+  rate, times and sizes from real sessions (`npm run usage-report -- --since <release date>`; baseline before 0.9.0:
+  21.2% errors, ae-motion 4.3%).
 - `scripts/`: `install.sh` (build, check, package, register), `register.ts` (Claude Desktop / Claude Code),
   `check.ts [--premiere]`, `client.ts` (stdio client for scripts and the live tests), `call.ts`, `build-plugin.ts`,
   `package-plugin.ts`. `test/live/run.ts`: the live tests (`npm run test:live`).
@@ -245,8 +247,9 @@ insert_mogrt, uxp_docs.
   reloading only the plugin, 7 of 24 after restarting Premiere. Not stale objects on our side: a sequence found
   again was refused exactly like the old one. Even a fresh Premiere refuses changes to a clip for 1-4 s+ after it
   changed, now and then: with Media Intelligence off (quick mode, ~8 s of retries) that still ends some multi-step
-  crafts (remove_silence laid 4 of 5 pieces). Not tried yet: patient retries for every multi-commit command, and
-  telling the user to restart Premiere when refusals pile up.
+  crafts (remove_silence laid 4 of 5 pieces). Since then: a command's changes after its first get the long
+  retries (`callStart`, core.ts), craft steps come patient (`registry.call`), and three calls held up in 10 minutes
+  make the result suggest a restart (`restartHint`).
 - Premiere 27.0 crashed four times on 2026-12-18 during heavy live testing (one Premiere session, dozens of runs):
   the scripting event queue (InitializePendingAdapter), Core ML (Media Intelligence), V8 GC phantom callbacks, and a
   UXP timer callback (napi_call_function from torq createTimersObject). Live results swung 14-24/24 under the same

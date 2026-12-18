@@ -147,9 +147,10 @@ export class ToolRegistry {
     this.tool(name, meta, schema, send);
   }
 
-  /** A plugin command from a server-side tool (craft steps): it waits for Premiere to accept changes when the command
-   * is not one registered read-only. */
+  /** A plugin command from a server-side tool (a craft's step): a change waits for Premiere to accept changes and is
+   * patient (long retries, the longer timeout): a craft stopped halfway leaves a half-done edit. */
   call(cmd: string, args: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<unknown> {
-    return this.bridge.call(cmd, args, { signal, timeoutMs, changes: WAIT_READY && !this.readOnly.has(cmd) });
+    const changes = !this.readOnly.has(cmd);
+    return this.bridge.call(cmd, args, { signal, timeoutMs, changes: WAIT_READY && changes, patient: changes });
   }
 }

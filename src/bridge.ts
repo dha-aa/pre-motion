@@ -17,6 +17,9 @@ export interface CallOptions {
   signal?: AbortSignal;
   /** The command changes the project: the plugin first waits until Premiere accepts changes (nothing done meanwhile). */
   changes?: boolean;
+  /** A step of a multi-step server tool: the plugin retries refused changes the long way, the call gets the patient
+   * timeout (stopping a craft halfway leaves a half-done edit). */
+  patient?: boolean;
 }
 
 export interface Bridge {
@@ -249,7 +252,7 @@ export class WsBridge implements Bridge {
       ws.send(JSON.stringify({ type: "mode", patient }));
       this.sentPatient = patient;
     }
-    const timeoutMs = opts.timeoutMs ?? (patient ? (this.opts.patientTimeoutMs ?? this.opts.timeoutMs) : this.opts.timeoutMs);
+    const timeoutMs = opts.timeoutMs ?? (patient || opts.patient ? (this.opts.patientTimeoutMs ?? this.opts.timeoutMs) : this.opts.timeoutMs);
     return new Promise((resolve, reject) => {
       const giveUp = (err: ToolError) => {
         if (!this.pending.delete(id)) return;
@@ -273,7 +276,7 @@ export class WsBridge implements Bridge {
       this.pending.set(id, { cmd, resolve, reject, timer });
       this.markBusy(cmd);
       opts.signal?.addEventListener("abort", () => giveUp(new ToolError("TIMEOUT", `${cmd} was cancelled.`)), { once: true });
-      ws.send(JSON.stringify(opts.changes ? { type: "call", id, cmd, args, changes: true } : { type: "call", id, cmd, args }));
+      ws.send(JSON.stringify({ type: "call", id, cmd, args, ...(opts.changes ? { changes: true } : {}), ...(opts.patient ? { patient: true } : {}) }));
     });
   }
 

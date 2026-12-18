@@ -71,3 +71,16 @@ test("bridge: patient mode (Media Intelligence on) is sent to the plugin when it
     await s.close();
   }
 });
+
+test("bridge: a craft's step is patient: the plugin is told so and the call gets the longer timeout, in quick mode too", async () => {
+  const s = await setup(() => false);
+  try {
+    const started = Date.now();
+    await assert.rejects(s.bridge.call("place_clip", {}, { changes: true, patient: true }), /no answer/);
+    assert.ok(Date.now() - started >= 850, "the patient timeout (900 ms here) though Media Intelligence is off");
+    const sent = s.got.find((m) => m.type === "call")!;
+    assert.deepEqual([sent.changes, sent.patient], [true, true]);
+  } finally {
+    await s.close();
+  }
+});

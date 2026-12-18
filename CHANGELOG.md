@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Long retries where stopping halfway costs more: once a command has made a change, its later changes are retried
+  for ~30 s even with Media Intelligence off, and a server-side craft's steps (remove_silence, cut_to_beat, titles...)
+  are patient throughout (the long retries, the ~45 s wait before a change, the 120 s call limit). Even a freshly started Premiere refuses changes to a clip for
+  1-4 s+ now and then; ~8 s of retries ended remove_silence after 4 of 5 pieces.
+- When Premiere has held up three calls in ten minutes, the result says once to restart it: refusals build up over a
+  long session (measured: refused 22 of 24 times, 7 of 24 after a restart).
+- `npm run usage-report` (`scripts/usage-report.ts`): pre-motion's error rate, call times and result sizes from this
+  computer's Claude Code transcripts, by tool; `--since` for calls after a release, `--server ae-motion` to compare.
+  Before 0.9.0: 1,249 calls, 21.2% errors (ae-motion 4.3%), 4.9 s median, 1,736 characters a result.
+
 ## 0.9.0 (2026-12-18)
 
 Fewer failures, leaner results, text on the picture, and rules to keep it that way. From 1,263 real pre-motion calls
