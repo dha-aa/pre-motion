@@ -143,6 +143,28 @@ export function precheck(steps: BatchStep[], defaults: Record<string, Record<str
   return { steps: merged, names };
 }
 
+/**
+ * Edits return the tracks they changed, with the clip ids as they are then; a later step that lists the same track
+ * makes that listing out of date (ids move after edits). Each track is kept only in the last result that lists it:
+ * in real use the stale listings were 37% of what batch returned. References ran against the full results before.
+ */
+export function dropSuperseded(results: unknown[]): unknown[] {
+  const seen = new Set<string>();
+  const out = [...results];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const r = out[i] as { tracks?: unknown } | null;
+    if (!r || typeof r !== "object" || !Array.isArray(r.tracks)) continue;
+    const tracks = r.tracks as Array<{ id?: unknown }>;
+    const keep = tracks.filter((t) => typeof t?.id !== "string" || !seen.has(t.id));
+    for (const t of tracks) if (typeof t?.id === "string") seen.add(t.id);
+    if (keep.length === tracks.length) continue;
+    const later = tracks.filter((t) => !keep.includes(t)).map((t) => t.id as string);
+    const { tracks: _, ...rest } = r as Record<string, unknown>;
+    out[i] = { ...rest, ...(keep.length ? { tracks: keep } : {}), tracks_later: later };
+  }
+  return out;
+}
+
 export function registerMetaTools(r: ToolRegistry): void {
   r.tool(
     "guide",
@@ -165,7 +187,7 @@ export function registerMetaTools(r: ToolRegistry): void {
     {
       title: "Batch",
       description:
-        'Runs several tool calls in order in one request. Every step is checked before any runs; it stops at the first error (earlier steps stay done, each its own undo). Name a step with as and pass "$name.items.0.id" (or "$2.items.0.id") for part of its result; "$$" is a literal "$". defaults: {tool: args} merged under every step of that tool. Not for preview_frame, run_script or opening / closing projects.',
+        'Runs several tool calls in order in one request. Every step is checked before any runs; it stops at the first error (earlier steps stay done, each its own undo). Name a step with as and pass "$name.items.0.id" (or "$2.items.0.id") for part of its result; "$$" is a literal "$". defaults: {tool: args} merged under every step of that tool. A track a later step lists again is shown only there (earlier results name it in tracks_later). Not for preview_frame, run_script or opening / closing projects.',
     },
     z.strictObject({
       steps: z
@@ -189,10 +211,10 @@ export function registerMetaTools(r: ToolRegistry): void {
           if (!parsed.success) throw new ToolError("BAD_ARGS", parsed.error.issues.map((x) => `${x.path.join(".") || "(arguments)"}: ${x.message}`).join("; "));
           results.push(await r.runs.get(s.tool)!(parsed.data, signal));
         } catch (e) {
-          return { done: results.length, results, failed: { step: i + 1, tool: s.tool, error: toErrorBody(e) } };
+          return { done: results.length, results: dropSuperseded(results), failed: { step: i + 1, tool: s.tool, error: toErrorBody(e) } };
         }
       }
-      return { done: results.length, results };
+      return { done: results.length, results: dropSuperseded(results) };
     },
   );
 

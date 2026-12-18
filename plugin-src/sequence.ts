@@ -262,51 +262,78 @@ async function addMarkers(p: Project, a: Args, markers: Markers): Promise<Record
   const before = new Set(markers.getMarkers().map(markerKey));
   const type = markerType(a.type ?? "comment");
   const times: number[] = a.times;
-  await commit(p, `add ${times.length} markers`, () => times.map((t) => markers.createAddMarkerAction(a.name ?? "", type, tickAt(t), tickAt(a.duration ?? 0), a.comment ?? "")));
-  // the owner (a sequence) can be no longer valid after the transaction (seen live, 27.0): look it up again
+  // the owner (a sequence) can be no longer valid after a transaction (seen live, 27.0): look it up again
   const fresh = async () => (await markersOf(p, a)).markers;
-  let added = sortedMarkers(await settled(fresh)).filter((m) => !before.has(markerKey(m)));
+  await commit(p, `add ${times.length} markers`, () => times.map((t) => markers.createAddMarkerAction(a.name ?? "", type, tickAt(t), tickAt(a.duration ?? 0), a.comment ?? "")), async () => {
+    markers = await fresh();
+  });
+  // the whole read back is retried: reading the markers themselves can fail right after the change too (seen live,
+  // 27.0: beat_markers' 30 markers were added, then reading them threw "no longer valid")
+  let added = await settled(async () => sortedMarkers(await fresh()).filter((m) => !before.has(markerKey(m))));
   if (!added.length) fail("PR_ERROR", "Premiere did not add the markers.");
   if (a.color) {
-    const list = added;
-    await commit(p, "marker colours", () => list.map((m) => m.createSetColorByIndexAction(constant("MarkerColor", a.color))));
+    let list = added;
     const keys = new Set(list.map(markerKey));
-    added = sortedMarkers(await settled(fresh)).filter((m) => keys.has(markerKey(m)));
+    await commit(p, "marker colours", () => list.map((m) => m.createSetColorByIndexAction(constant("MarkerColor", a.color))), async () => {
+      list = sortedMarkers(await fresh()).filter((m) => keys.has(markerKey(m)));
+    });
+    added = await settled(async () => sortedMarkers(await fresh()).filter((m) => keys.has(markerKey(m))));
   }
-  return { added: added.length, times: added.map((m) => secs(m.getStart())) };
+  const final = added;
+  return { added: final.length, times: await settled(async () => final.map((m) => secs(m.getStart()))) };
 }
 
 commands.add_marker = async (a) => {
   const p = await activeProject();
-  const { owner, markers } = await markersOf(p, a);
+  let { owner, markers } = await markersOf(p, a);
   if (a.times) return addMarkers(p, a, markers);
   const before = new Set(markers.getMarkers().map(markerKey));
   const type = markerType(a.type ?? "comment");
-  await commit(p, "add marker", () => [markers.createAddMarkerAction(a.name ?? "", type, tickAt(a.time), tickAt(a.duration ?? 0), a.comment ?? "")]);
-  const now = await ppro.Markers.getMarkers(owner);
-  const added = sortedMarkers(now).find((m) => !before.has(markerKey(m)));
+  const fresh = async () => {
+    ({ owner, markers } = await markersOf(p, a));
+  };
+  await commit(p, "add marker", () => [markers.createAddMarkerAction(a.name ?? "", type, tickAt(a.time), tickAt(a.duration ?? 0), a.comment ?? "")], fresh);
+  const read = await settled(async () => {
+    await fresh();
+    const all = sortedMarkers(markers);
+    const m = all.find((x) => !before.has(markerKey(x)));
+    return { m, info: m && !a.color ? markerInfo(m, all.indexOf(m)) : null };
+  });
+  const added = read.m;
   if (!added) fail("PR_ERROR", "Premiere did not add the marker.");
-  if (!a.color) return markerInfo(added, sortedMarkers(now).indexOf(added));
+  if (read.info) return read.info;
   // A marker changed by a transaction is no longer valid (seen live): find it again by its key.
   const key = markerKey(added);
-  await commit(p, "marker colour", () => [added.createSetColorByIndexAction(constant("MarkerColor", a.color))]);
-  const list = sortedMarkers(await ppro.Markers.getMarkers(owner));
-  const same = list.find((m) => markerKey(m) === key);
-  return same ? markerInfo(same, list.indexOf(same)) : { markers: list.map(markerInfo) };
+  let target = added;
+  await commit(p, "marker colour", () => [target.createSetColorByIndexAction(constant("MarkerColor", a.color))], async () => {
+    await fresh();
+    target = sortedMarkers(markers).find((m) => markerKey(m) === key) ?? fail("PR_ERROR", "The new marker went missing before its colour was set.");
+  });
+  return settled(async () => {
+    await fresh();
+    const list = sortedMarkers(markers);
+    const same = list.find((m) => markerKey(m) === key);
+    return same ? markerInfo(same, list.indexOf(same)) : { markers: list.map(markerInfo) };
+  });
 };
 
 commands.edit_marker = async (a) => {
   const p = await activeProject();
-  const { owner, markers } = await markersOf(p, a);
+  let { owner, markers } = await markersOf(p, a);
   const list = sortedMarkers(markers);
-  const m = typeof a.marker === "number" ? list[a.marker] : list.find((x) => x.guid && x.guid.toString() === a.marker);
-  if (!m) fail("NOT_FOUND", `No marker ${a.marker} (there are ${list.length}).`, "get_sequence lists the markers with their index and guid.");
+  const hit = typeof a.marker === "number" ? list[a.marker] : list.find((x) => x.guid && x.guid.toString() === a.marker);
+  if (!hit) fail("NOT_FOUND", `No marker ${a.marker} (there are ${list.length}).`, "get_sequence lists the markers with their index and guid.");
+  let m: Marker = hit;
+  const key = markerKey(m);
+  const fresh = async () => {
+    ({ owner, markers } = await markersOf(p, a));
+    m = sortedMarkers(markers).find((x) => markerKey(x) === key) ?? fail("NOT_FOUND", `Marker ${a.marker} went missing.`, "get_sequence lists the markers.");
+  };
   if (a.delete) {
     const gone = markerInfo(m, list.indexOf(m));
-    await commit(p, "delete marker", () => [markers.createRemoveMarkerAction(m)]);
+    await commit(p, "delete marker", () => [markers.createRemoveMarkerAction(m)], fresh);
     return { deleted: gone };
   }
-  const key = markerKey(m);
   const name: string = a.name ?? m.getName();
   await commit(p, "edit marker", () => {
     const actions: Action[] = [];
@@ -317,9 +344,11 @@ commands.edit_marker = async (a) => {
     if (a.color !== undefined) actions.push(m.createSetColorByIndexAction(constant("MarkerColor", a.color)));
     if (a.time !== undefined) actions.push(markers.createMoveMarkerAction(m, tickAt(a.time)));
     return actions;
+  }, fresh);
+  // m is no longer valid after the transaction: match by what was read before it (read back whole, retried)
+  return settled(async () => {
+    const now = sortedMarkers((await markersOf(p, a)).markers);
+    const same = now.find((x) => markerKey(x) === key) ?? now.find((x) => x.getName() === name);
+    return same ? markerInfo(same, now.indexOf(same)) : { markers: now.map(markerInfo) };
   });
-  const now = sortedMarkers(await ppro.Markers.getMarkers(owner));
-  // m is no longer valid after the transaction: match by what was read before it.
-  const same = now.find((x) => markerKey(x) === key) ?? now.find((x) => x.getName() === name);
-  return same ? markerInfo(same, now.indexOf(same)) : { markers: now.map(markerInfo) };
 };

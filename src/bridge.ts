@@ -15,6 +15,8 @@ import { ToolError, toErrorBody } from "./errors.ts";
 export interface CallOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** The command changes the project: the plugin first waits until Premiere accepts changes (nothing done meanwhile). */
+  changes?: boolean;
 }
 
 export interface Bridge {
@@ -32,6 +34,12 @@ export interface WsBridgeOptions {
   /** The plugin build expected (plugin/js/build.json). */
   build?: string;
   timeoutMs: number;
+  /** Patient mode (Premiere's Media Intelligence on): calls get patientTimeoutMs and the plugin retries longer. */
+  patient?: () => boolean;
+  patientTimeoutMs?: number;
+  /** While a call runs, `<busyDir>/<pid>.json` ({pid, cmd, since}) exists: other plugins editing the same timeline
+   * (an auto-ripple panel) can wait for it to go. */
+  busyDir?: string;
   connectWaitMs: number;
   log?: (msg: string) => void;
 }
@@ -82,6 +90,8 @@ export class WsBridge implements Bridge {
   private waiters: Array<() => void> = [];
   private pending = new Map<number, Pending>();
   private nextId = 1;
+  /** The mode last sent to the plugin (it starts quick). */
+  private sentPatient = false;
   /** What the plugin said in its hello: shown in errors and get_project. */
   plugin: { version?: string; build?: string; premiere?: string } | null = null;
 
@@ -129,6 +139,8 @@ export class WsBridge implements Bridge {
     // One plugin at a time: a reloaded panel replaces the old connection.
     if (this.socket) this.socket.close(4000, "replaced by a newer connection");
     this.socket = ws;
+    // a (re)connected plugin starts quick; reset here, not at its hello, which can arrive after the first call
+    this.sentPatient = false;
     this.log("plugin connected");
     ws.on("message", (data) => this.onMessage(ws, String(data)));
     ws.on("close", () => {
@@ -141,6 +153,7 @@ export class WsBridge implements Bridge {
         this.pending.delete(id);
         p.reject(new ToolError("BRIDGE_DOWN", `Premiere disconnected while running ${p.cmd}.`, "Check whether Premiere is still open, then retry. " + PANEL_HINT));
       }
+      this.markIdle();
     });
     const w = this.waiters;
     this.waiters = [];
@@ -166,10 +179,36 @@ export class WsBridge implements Bridge {
     if (!p) return; // timed out already
     this.pending.delete(msg.id);
     clearTimeout(p.timer);
+    this.markIdle();
     if (msg.type === "result") p.resolve(msg.result);
     else {
       const e = toErrorBody(msg.error);
       p.reject(new ToolError(e.code, e.message, e.hint));
+    }
+  }
+
+  private get busyFile(): string | undefined {
+    return this.opts.busyDir && join(this.opts.busyDir, `${process.pid}.json`);
+  }
+
+  private markBusy(cmd: string): void {
+    const f = this.busyFile;
+    if (!f) return;
+    try {
+      mkdirSync(this.opts.busyDir!, { recursive: true });
+      writeFileSync(f, JSON.stringify({ pid: process.pid, cmd, since: Date.now() }));
+    } catch {
+      // a busy flag that can't be written only costs the other plugins their pause
+    }
+  }
+
+  private markIdle(): void {
+    const f = this.busyFile;
+    if (!f || this.pending.size) return;
+    try {
+      unlinkSync(f);
+    } catch {
+      // already gone
     }
   }
 
@@ -204,11 +243,18 @@ export class WsBridge implements Bridge {
     }
     const ws = this.socket;
     const id = this.nextId++;
-    const timeoutMs = opts.timeoutMs ?? this.opts.timeoutMs;
+    const patient = this.opts.patient?.() ?? false;
+    if (patient !== this.sentPatient) {
+      // the plugin sizes its retries by it: ~8 s a change normally, ~30 s while Premiere analyses media
+      ws.send(JSON.stringify({ type: "mode", patient }));
+      this.sentPatient = patient;
+    }
+    const timeoutMs = opts.timeoutMs ?? (patient ? (this.opts.patientTimeoutMs ?? this.opts.timeoutMs) : this.opts.timeoutMs);
     return new Promise((resolve, reject) => {
       const giveUp = (err: ToolError) => {
         if (!this.pending.delete(id)) return;
         clearTimeout(timer);
+        this.markIdle();
         // The plugin drops the command if it hasn't started yet.
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: "cancel", id }));
         reject(err);
@@ -219,22 +265,25 @@ export class WsBridge implements Bridge {
             new ToolError(
               "TIMEOUT",
               `${cmd} got no answer from Premiere in ${Math.round(timeoutMs / 1000)} s.`,
-              "Premiere may be busy (a dialog, an export or a long import). If it had started, it may still finish: check get_sequence before retrying.",
+              "Premiere may be busy (a dialog, an export or a long import). The plugin was told to stop it; changes it made before stopping stay: check get_sequence before retrying.",
             ),
           ),
         timeoutMs,
       );
       this.pending.set(id, { cmd, resolve, reject, timer });
+      this.markBusy(cmd);
       opts.signal?.addEventListener("abort", () => giveUp(new ToolError("TIMEOUT", `${cmd} was cancelled.`)), { once: true });
-      ws.send(JSON.stringify({ type: "call", id, cmd, args }));
+      ws.send(JSON.stringify(opts.changes ? { type: "call", id, cmd, args, changes: true } : { type: "call", id, cmd, args }));
     });
   }
 
   async close(): Promise<void> {
-    try {
-      unlinkSync(this.file);
-    } catch {
-      // already gone
+    for (const f of [this.file, this.busyFile]) {
+      try {
+        if (f) unlinkSync(f);
+      } catch {
+        // already gone
+      }
     }
     for (const ws of this.wss.clients) ws.terminate();
     await new Promise<void>((res) => this.wss.close(() => res()));
@@ -246,6 +295,11 @@ export class WsBridge implements Bridge {
       if (JSON.parse(readFileSync(this.file, "utf8")).port === this.port) unlinkSync(this.file);
     } catch {
       // already gone
+    }
+    try {
+      if (this.busyFile) unlinkSync(this.busyFile);
+    } catch {
+      // not busy
     }
   }
 }

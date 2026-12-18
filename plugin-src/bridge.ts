@@ -7,6 +7,8 @@ interface Job {
   id: number;
   cmd: string;
   args: Args;
+  /** It changes the project: it waits until Premiere accepts changes first (core.ts untilReady). */
+  changes: boolean;
   cancelled: boolean;
 }
 
@@ -29,9 +31,12 @@ async function pump(): Promise<void> {
     try {
       const fn = Object.prototype.hasOwnProperty.call(commands, j.cmd) ? commands[j.cmd] : null;
       if (!fn) fail("UNSUPPORTED", `This plugin has no command ${j.cmd}.`, "The server is newer than the plugin: reload it (UXP Developer Tools > Pre Motion > Reload).");
-      reply = { type: "result", id: j.id, result: await runCommand(fn!, j.args || {}) };
+      current = j;
+      reply = { type: "result", id: j.id, result: await runCommand(fn!, j.args || {}, j.changes) };
     } catch (e) {
       reply = { type: "error", id: j.id, error: toErr(e) };
+    } finally {
+      current = null;
     }
     if (j.ws.readyState === 1) j.ws.send(JSON.stringify(reply));
   }
@@ -52,17 +57,23 @@ let bridgeDir = "";
 let scanError = "";
 
 function onMessage(ws: WebSocket, text: string): void {
-  let m: { type?: string; id?: number; cmd?: string; args?: Args };
+  let m: { type?: string; id?: number; cmd?: string; args?: Args; changes?: boolean };
   try {
     m = JSON.parse(text);
   } catch {
     return;
   }
   if (m.type === "call" && typeof m.id === "number" && typeof m.cmd === "string") {
-    queue.push({ ws, id: m.id, cmd: m.cmd, args: m.args || {}, cancelled: false });
+    queue.push({ ws, id: m.id, cmd: m.cmd, args: m.args || {}, changes: m.changes === true, cancelled: false });
     void pump();
   } else if (m.type === "cancel") {
+    // a queued job is dropped; the running one stops at its next wait or commit (core.ts, stopIfCancelled)
     for (const j of queue) if (j.ws === ws && j.id === m.id) j.cancelled = true;
+    if (current && current.ws === ws && current.id === m.id) current.cancelled = true;
+  } else if (m.type === "mode") {
+    // patient while Premiere's Media Intelligence is on (core.ts tries)
+    patient = (m as { patient?: unknown }).patient === true;
+    render();
   } else if (m.type === "usage") {
     // the token meter: each server's estimate of what it sent the model
     const u = m as { calls?: number; tokens?: number };
@@ -86,6 +97,7 @@ function connect(name: string, info: { port: number; token: string }): void {
     c.ws = null;
     c.retryAt = Date.now() + RETRY_MS;
     for (const j of queue) if (j.ws === ws) j.cancelled = true;
+    if (current && current.ws === ws) current.cancelled = true;
     render();
   };
 }
@@ -131,7 +143,9 @@ function render(activity?: string): void {
     status.className = open ? "ok" : "wait";
   }
   if (detail) {
-    detail.textContent = scanError ? "Can't read " + bridgeDir + ": " + scanError : activity || (lastCommand ? "Last: " + lastCommand : "v" + PLUGIN_VERSION);
+    detail.textContent = scanError
+      ? "Can't read " + bridgeDir + ": " + scanError
+      : (activity || (lastCommand ? "Last: " + lastCommand : "v" + PLUGIN_VERSION)) + (patient ? " (patient: Media Intelligence on)" : "");
   }
   const meter = document.getElementById("usage");
   if (meter) {
@@ -147,7 +161,7 @@ function render(activity?: string): void {
 }
 
 if (typeof __PRE_MOTION_TEST__ !== "undefined") {
-  Object.assign(__PRE_MOTION_TEST__, { commands, runCommand, toErr, scan, conns, queue, usage, setBridgeDir: (d: string) => (bridgeDir = d), version: PLUGIN_VERSION, build: PLUGIN_BUILD });
+  Object.assign(__PRE_MOTION_TEST__, { commands, runCommand, toErr, scan, onMessage, setWaitScale: (k: number) => (waitScale = k), isPatient: () => patient, conns, queue, usage, setBridgeDir: (d: string) => (bridgeDir = d), version: PLUGIN_VERSION, build: PLUGIN_BUILD });
 } else {
   void scan();
   setInterval(() => void scan(), SCAN_MS);

@@ -67,7 +67,7 @@ with the new ids. Times are seconds on the timeline (snapped to frames).
 | Timeline | `place_clip` | Overwrite or insert an item at a time on V / A tracks, optionally only a source range. |
 | | `set_clip` | Move (start or shift), trim (end, source in / out), rename, enable / disable; several clips as one undo. |
 | | `duplicate_clip` / `delete_clips` | Copy a clip with its effects; delete clips, optionally rippling. |
-| | `split_clip` | Razor at a time on some or all tracks (needs a Premiere whose API has razor; else says how to split by hand). |
+| | `split_clip` | Razor at a time on some or all tracks; each part keeps its effects and keyframes. |
 | | `transition` | Video transitions at clip starts / ends (default Cross Dissolve), or remove them. |
 | | `remove_silence` | Cut pauses and um / uh out of a spoken take by its transcript; rebuilds it from the kept ranges and closes the gap; optional punch-in on alternate pieces. |
 | | `cut_to_beat` | Lay shots back to back so every cut lands on a beat (Beat markers or given times). |
@@ -118,11 +118,16 @@ Errors are `{error:{code,message,hint}}` with `code` one of `NOT_FOUND`, `BAD_AR
 | `PRE_MOTION_ALLOWED_DIRS` | home, temp folder, `/Applications` | Folders path arguments may point into (`:`-separated). |
 | `PRE_MOTION_ALLOW_SCRIPT` | off | `1` enables `run_script`. |
 | `PRE_MOTION_TOOLS` | by client | `all` lists every tool, `core` leaves out the 19 rarely used ones (named in the instructions, listed by `load_tools`). By default Claude Code gets all (it loads definitions only when used), other clients the core: about 4,600 tokens less per request. |
-| `PRE_MOTION_TIMEOUT_MS` | 60000 | One command's time limit. |
+| `PRE_MOTION_TIMEOUT_MS` | 60000 | One command's time limit (the plugin stops a command the server gave up on). |
+| `PRE_MOTION_PATIENT_TIMEOUT_MS` | 120000 | The same while Premiere's Media Intelligence is on (read from Premiere's preferences): Premiere then refuses changes for up to ~30 s at a time, and the plugin retries that long. |
 | `PRE_MOTION_EXPORT_TIMEOUT_MS` | 1800000 | An export's time limit. |
-| `PRE_MOTION_CONNECT_WAIT_MS` | 4000 | How long a call waits for the plugin to connect before BRIDGE_DOWN. |
+| `PRE_MOTION_CONNECT_WAIT_MS` | 12000 | How long a call waits for the plugin to connect before BRIDGE_DOWN. |
+| `PRE_MOTION_PREMIERE_PREFS` | 1 | `0`: don't read Premiere's preferences file (`get_project` then never notes Media Intelligence). |
+| `PRE_MOTION_MEDIA_INTELLIGENCE` | unset | `off`: the installer turns Premiere's Media Intelligence off (when Premiere is closed). Unset, it stays as you set it. |
 | `PRE_MOTION_PRESET_DIRS` | The newest installed Premiere's and Media Encoder's preset folders, `~/Documents/Adobe` | Where `find_presets` looks. |
 | `PRE_MOTION_FFMPEG` / `PRE_MOTION_FFPROBE` | found on `PATH` (and Homebrew's folders for ffmpeg) | ffmpeg for beats, export checks and delivery; ffprobe for reframe. |
+| `PRE_MOTION_WAIT_READY` | 1 | `0`: changes go to Premiere at once instead of waiting until it accepts them. |
+| `PRE_MOTION_BUSY_DIR` | `~/.pre-motion/busy` | While a call runs, `<pid>.json` ({pid, cmd, since}) is here: other plugins editing the timeline can pause meanwhile. |
 | `PRE_MOTION_BRIDGE_DIR` | `~/.pre-motion/bridges` | Must match the plugin's (it reads the default). |
 | `PRE_MOTION_DOCS_DIR` / `PRE_MOTION_DOCS_TREE_URL` / `PRE_MOTION_DOCS_RAW_URL` | `~/.pre-motion/docs`, Adobe's GitHub | Where `uxp_docs` caches and fetches Adobe's reference. |
 | `PRE_MOTION_REGISTER` | on | `0`: the installer doesn't register with Claude Desktop / Claude Code. |

@@ -10,20 +10,37 @@ export const VERSION = pkg.version;
 /** Where each running server writes `<pid>.json` ({port, token}); the plugin reads this folder to find servers. */
 export const BRIDGE_DIR = process.env.PRE_MOTION_BRIDGE_DIR || join(homedir(), ".pre-motion", "bridges");
 
+/** While a call runs, `<pid>.json` here says so ({pid, cmd, since}): other plugins editing the same timeline can
+ * pause meanwhile. A file older than a few minutes is left from a crash. */
+export const BUSY_DIR = process.env.PRE_MOTION_BUSY_DIR || join(homedir(), ".pre-motion", "busy");
+
 /** Folders path arguments may point into (default: home, the temp folder and /Applications for presets). */
 export const ALLOWED_DIRS = (process.env.PRE_MOTION_ALLOWED_DIRS || [homedir(), tmpdir(), "/Applications"].join(delimiter))
   .split(delimiter)
   .filter(Boolean)
   .map((d) => resolve(d));
 
-/** How long one command may run in Premiere before the server gives up on it. */
+/** How long one command may run in Premiere before the server gives up on it (the plugin then stops it). */
 export const TIMEOUT_MS = Number(process.env.PRE_MOTION_TIMEOUT_MS) || 60_000;
+
+/** The same while Premiere's Media Intelligence is on (patient mode): while it analyses new media Premiere refuses
+ * changes for up to ~30 s at a time, and a command can make several changes. */
+export const PATIENT_TIMEOUT_MS = Number(process.env.PRE_MOTION_PATIENT_TIMEOUT_MS) || 120_000;
 
 /** Exports render in the foreground: they get longer. */
 export const EXPORT_TIMEOUT_MS = Number(process.env.PRE_MOTION_EXPORT_TIMEOUT_MS) || 30 * 60_000;
 
-/** How long a call waits for the plugin to (re)connect before failing with BRIDGE_DOWN. */
-export const CONNECT_WAIT_MS = Number(process.env.PRE_MOTION_CONNECT_WAIT_MS) || 4_000;
+/** How long a call waits for the plugin to (re)connect before failing with BRIDGE_DOWN. The panel looks for servers
+ * every 2 s and tries a dropped connection again after 10 s (plugin-src/core.ts SCAN_MS, RETRY_MS): 12 s covers both.
+ * At 4 s, half the BRIDGE_DOWN errors seen in real use were gone by the next call. */
+export const CONNECT_WAIT_MS = Number(process.env.PRE_MOTION_CONNECT_WAIT_MS) || 12_000;
+
+/** get_project says once a session when Premiere's Media Intelligence is on (read from its preferences file);
+ * PRE_MOTION_PREMIERE_PREFS=0 turns that off (the tests do: they must not depend on this computer's Premiere). */
+export const PREMIERE_PREFS_CHECK = process.env.PRE_MOTION_PREMIERE_PREFS !== "0";
+
+/** Changes wait until Premiere accepts them (the plugin checks first); PRE_MOTION_WAIT_READY=0 sends them at once. */
+export const WAIT_READY = process.env.PRE_MOTION_WAIT_READY !== "0";
 
 /** run_script is off unless this is set: it runs any code inside Premiere. */
 export const ALLOW_SCRIPT = process.env.PRE_MOTION_ALLOW_SCRIPT === "1";

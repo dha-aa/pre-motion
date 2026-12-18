@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+Fewer failures, less waiting, smaller results (from the pre-motion calls in real editing sessions: 1,263 calls,
+236 errors).
+- `set_param` with keyframes failed 45% of the time ("no longer valid", after the first of its three changes) and
+  took 22 s at the median: each retry rebuilt the change from the parameter Premiere had just called invalid. Every
+  retry now looks the clip, effect, parameter or marker up again (`set_param`, `edit_keyframes`, `grade`,
+  `apply_effect`, `remove_effect`, `place_clip`, `set_clip`, `transition`, markers). `place_clip` with a source range
+  placed the item it had just changed, the same way (48% failed).
+- A call that timed out kept running in Premiere and held the queue, so the calls after it timed out too (up to 11
+  in a row; reads answered after two minutes). The plugin now stops it at its next wait or commit.
+- Commits without a fresh lookup give up after two quick tries instead of 8 s, so the whole command is run again
+  with fresh objects when nothing was changed yet.
+- `batch` shows each track only in the last step that listed it (earlier listings had out-of-date clip ids): 37%
+  less output on real batches.
+- Edits list the changed tracks' clips briefly (id, name, start, end, in, out): 5 requests to Premiere a clip instead
+  of 11, so edits answer sooner and load Premiere's scripting layer less. get_sequence still has every field.
+- Found the main cause of slow and failing calls: Premiere's Media Intelligence analysing imported media in the
+  background. While it runs, Premiere refuses scripted changes for 4-30 s at a time (20 keyframe calls: 325 s with it
+  on, 0.09 s off). `docs/troubleshooting.md` explains it. A call that waited over 2 s now says so in its
+  result (`waited: {s, on}`), and an error after waiting says how long Premiere refused and where to look.
+- A queue that waits for Premiere: before a command that changes the project, the plugin checks that Premiere
+  accepts changes (building an action without committing it changes nothing) and waits until it does, up to ~10 s
+  (~45 s with Media Intelligence on), then says BUSY with nothing changed. A refusal halfway through a command used to
+  leave the edit half done. Read-only tools never wait. Not yet proven live to help (Premiere crashed during the
+  comparison): `PRE_MOTION_WAIT_READY=0` sends changes at once.
+- While a call runs, `~/.pre-motion/busy/<pid>.json` exists, so other plugins editing the same timeline (an
+  auto-ripple panel) can pause meanwhile (`PRE_MOTION_BUSY_DIR`).
+- Two speeds, chosen by Premiere's Media Intelligence setting (read from its preferences file when it changes):
+  off, a change is retried for ~8 s and a call gets 60 s; on (it analyses new imports and meanwhile refuses changes),
+  ~30 s and 120 s (`PRE_MOTION_PATIENT_TIMEOUT_MS`). The panel shows "patient". `get_project` says once a session
+  that pauses after imports are expected. `npm run media-intelligence off | on | status` switches the setting in
+  Premiere's preferences file (the API can't: only three preference keys; Premiere must be closed, each file is
+  backed up once); the installer does it only with `PRE_MOTION_MEDIA_INTELLIGENCE=off`.
+- `split_clip` works in Premiere 27 (its API has no razor): each clip crossing the cut is copied after the end of
+  everything, the original and the copy are trimmed to the cut, and the copy moves into place. Both parts keep their
+  effects and keyframes (checked live).
+- Found what makes Premiere refuse changes for 4-30 s: setting a project item's in/out, which `place_clip` did
+  twice for every source range (25 ranged placements took 133-248 s). A range into an empty span (every piece of
+  `remove_silence` and `cut_to_beat`) now places the whole item past the end, trims the clip and moves it into
+  place, leaving the item alone: 15 placements in 0.2 s. A span with clips in it still goes the old way.
+- Retries ride out Premiere's spells of refusing changes for up to ~30 s (was ~8 s): measured live, a call takes
+  ~10 ms normally and the spells last 8-30 s. Markers are read back whole after a change (beat_markers added its
+  markers, then reported reading them failed).
+- A call waits 12 s (was 4) for the panel to connect: the panel retries a dropped connection after 10 s.
+
 ## 0.8.0 (2026-11-27)
 
 Install, check, test live, and pay less per request.

@@ -18,15 +18,80 @@ async function clipsStartingAt(seq: Sequence, refs: TrackRef[], time: number, ra
   return out;
 }
 
+/** The clips on these tracks (those that exist) overlapping a span. */
+async function clipsIn(seq: Sequence, refs: TrackRef[], from: number, to: number): Promise<ClipAt[]> {
+  const out: ClipAt[] = [];
+  const eps = 1e-3;
+  for (const t of refs) {
+    if (t.index >= (await trackCount(seq, t.kind))) continue;
+    for (const c of await trackClips(await getTrack(seq, t), t)) if (c.start < to - eps && c.end > from + eps) out.push(c);
+  }
+  return out;
+}
+
+/** Where these tracks end (0 when empty or missing). */
+async function tracksEnd(seq: Sequence, refs: TrackRef[]): Promise<number> {
+  let end = 0;
+  for (const t of refs) {
+    if (t.index >= (await trackCount(seq, t.kind))) continue;
+    for (const c of await trackClips(await getTrack(seq, t), t)) end = Math.max(end, c.end);
+  }
+  return end;
+}
+
+/**
+ * A source range into an empty span without touching the project item's in/out: the whole item goes after
+ * everything on its tracks (nothing there to overwrite), its clips are trimmed to the range by whole frames, then
+ * moved into place. Setting an item's in/out makes Premiere refuse changes for 4-30 s afterwards (measured live,
+ * 27.0: 25 ranged placements took 133-248 s that way, 15 this way 0.2 s). A move onto clips overlaps them rather than
+ * overwriting (seen live), so only an empty span takes this path. Returns false when it doesn't apply.
+ */
+async function placeRange(p: Project, seq: Sequence, item: ProjectItem, a: Args, vt: TrackRef, at: TrackRef, time: number, rate: FrameRate): Promise<boolean> {
+  if (a.mode === "insert" || a.in === undefined || a.out === undefined) return false;
+  const len = Math.round((a.out - a.in) * rate.value) / rate.value;
+  if (len <= 0 || (await clipsIn(seq, [vt, at], time, time + len)).length) return false;
+  const scratch = secs(tickAt(Math.ceil((await tracksEnd(seq, [vt, at])) + 1), rate));
+  const editor = ppro.SequenceEditor.getEditor(seq);
+  await commit(p, "place clip", () => [editor.createOverwriteItemAction(item, tickAt(scratch, rate), vt.index, at.index)]);
+  const ids = await settled(() => clipsStartingAt(seq, [vt, at], scratch, rate, a.item_id));
+  if (!ids.length) fail("PR_ERROR", `Premiere did not place ${item.name}.`, "Check the item has media (not offline) and the tracks exist or are the next new one.");
+  // Source points move by whole frames from where they are, in exact ticks (as set_clip does).
+  const byFrames = (cur: TickTime, target: number) =>
+    ppro.TickTime.createWithTicks(String(cur.ticksNumber + Math.round((target - cur.seconds) * rate.value) * rate.ticksPerFrame));
+  let clips = await settled(() => findClips(seq, ids));
+  const look = async () => {
+    clips = await findClips(seq, ids);
+  };
+  let marks = await settled(() => inOrder(clips, async (c) => ({ in: await c.item.getInPoint(), out: await c.item.getOutPoint() })));
+  await commit(p, "trim to range", () => clips.flatMap((c, i) => [c.item.createSetInPointAction(byFrames(marks[i].in, a.in)), c.item.createSetOutPointAction(byFrames(marks[i].out, a.out))]), async () => {
+    await look();
+    marks = await inOrder(clips, async (c) => ({ in: await c.item.getInPoint(), out: await c.item.getOutPoint() }));
+  });
+  // ids stay: the clips are still the last ones on their tracks
+  await settled(look);
+  await commit(p, "move into place", () => clips.map((c) => c.item.createMoveAction(tickAt(time - c.start, rate))), look);
+  return true;
+}
+
 commands.place_clip = async (a) => {
   const p = await activeProject();
   const seq = await findSequence(p, a.sequence_id);
   const rate = await frameRate(seq);
-  const { found, clip } = await clipItem(p, a.item_id);
+  let { found, clip } = await clipItem(p, a.item_id);
   const vt = parseTrack(a.video_track ?? "V1");
   const at = parseTrack(a.audio_track ?? "A1");
   const time = secs(tickAt(a.time ?? secs(await seq.getPlayerPosition()), rate));
-  const editor = ppro.SequenceEditor.getEditor(seq);
+  if (await placeRange(p, seq, found.item, a, vt, at, time, rate)) {
+    const placed = await settled(() => clipsStartingAt(seq, [vt, at], time, rate, a.item_id));
+    if (!placed.length) fail("PR_ERROR", `Premiere did not place ${found.item.name}.`, "Read get_sequence: the clip may have been left after the end of the sequence.");
+    return changed(seq, [vt, at], { placed });
+  }
+  let editor = ppro.SequenceEditor.getEditor(seq);
+  // A failed try looks the item (and the editor) up again: a changed object stays invalid (core.ts, commit).
+  const fresh = async () => {
+    ({ found, clip } = await clipItem(p, a.item_id));
+    editor = ppro.SequenceEditor.getEditor(seq);
+  };
   // A source range is the project item's in/out while it is placed; the item's own marks are put back after.
   const trim = a.in !== undefined || a.out !== undefined;
   let restore: [TickTime, TickTime] | null = null;
@@ -34,22 +99,31 @@ commands.place_clip = async (a) => {
     restore = [await clip.getInPoint(C.MediaType.VIDEO), await clip.getOutPoint(C.MediaType.VIDEO)];
     const inT = a.in !== undefined ? tickAt(a.in) : restore[0];
     const outT = a.out !== undefined ? tickAt(a.out) : restore[1];
-    await commit(p, "source in/out", () => [clip.createSetInOutPointsAction(inT, outT)]);
+    await commit(p, "source in/out", () => [clip.createSetInOutPointsAction(inT, outT)], fresh);
+    // That transaction left the item invalid (seen live): placing it as it was failed every try in real use.
+    await settled(fresh);
   }
   try {
-    await commit(p, "place clip", () => [
-      a.mode === "insert"
-        ? editor.createInsertProjectItemAction(found.item, tickAt(time, rate), vt.index, at.index, false)
-        : editor.createOverwriteItemAction(found.item, tickAt(time, rate), vt.index, at.index),
-    ]);
+    await commit(
+      p,
+      "place clip",
+      () => [
+        a.mode === "insert"
+          ? editor.createInsertProjectItemAction(found.item, tickAt(time, rate), vt.index, at.index, false)
+          : editor.createOverwriteItemAction(found.item, tickAt(time, rate), vt.index, at.index),
+      ],
+      fresh,
+    );
   } finally {
     if (restore) {
       // The item changed by the first transaction is no longer valid (seen live): look it up again. If the marks
       // can't be put back, say so: every later placement of the item would take only that range (seen live, 27.0).
       const r = restore;
       try {
-        const again = await settled(async () => (await clipItem(p, a.item_id)).clip);
-        await commit(p, "restore source in/out", () => [again.createSetInOutPointsAction(r[0], r[1])]);
+        let again = await settled(async () => (await clipItem(p, a.item_id)).clip);
+        await commit(p, "restore source in/out", () => [again.createSetInOutPointsAction(r[0], r[1])], async () => {
+          again = (await clipItem(p, a.item_id)).clip;
+        });
       } catch (e) {
         const was = r[0].seconds < 0 || r[1].seconds < 0 ? "none (clear_in_out)" : `${round(r[0].seconds)}-${round(r[1].seconds)} s`;
         fail(toErr(e).code, `${toErr(e).message} Premiere could not put back ${found.item.name}'s source in/out (it had ${was}).`, `Restore them with edit_media: {"item_id":"${a.item_id}",${was.startsWith("none") ? '"clear_in_out":true' : `"in":${round(r[0].seconds)},"out":${round(r[1].seconds)}`}}.`);
@@ -68,7 +142,8 @@ commands.set_clip = async (a) => {
   const clips = await findClips(seq, a.clips);
   // Source points move by whole frames from where they are, in exact ticks: seconds like 4.667 land a fraction of a
   // frame off, leaving sub-frame gaps (black frames) and overlaps (transitions refused) at the cut (seen live).
-  const marks = await inOrder(clips, async (c) => ({ in: await c.item.getInPoint(), out: await c.item.getOutPoint() }));
+  const readMarks = () => inOrder(clips, async (c) => ({ in: await c.item.getInPoint(), out: await c.item.getOutPoint() }));
+  let marks = await readMarks();
   const byFrames = (cur: TickTime, target: number) =>
     ppro.TickTime.createWithTicks(String(cur.ticksNumber + Math.round((target - cur.seconds) * rate.value) * rate.ticksPerFrame));
   await commit(p, "set clip", () => {
@@ -84,6 +159,9 @@ commands.set_clip = async (a) => {
       if (a.enabled !== undefined) actions.push(it.createSetDisabledAction(!a.enabled));
     }
     return actions;
+  }, async () => {
+    for (const [i, c] of clips.entries()) clips[i] = { ...c, item: (await findClip(seq, c.id)).item };
+    marks = await readMarks();
   });
   return changed(seq, clips.map((c) => c.track));
 };
@@ -134,13 +212,6 @@ commands.split_clip = async (a) => {
   const seq = await findSequence(p, a.sequence_id);
   const rate = await frameRate(seq);
   const editor = ppro.SequenceEditor.getEditor(seq) as SequenceEditor & RazorEditor;
-  if (typeof editor.createRazorTrackAction !== "function") {
-    fail(
-      "UNSUPPORTED",
-      `This Premiere (${uxp.host.version}) has no razor in its API.`,
-      "Split by hand: set_clip end = the cut time on the clip, then place_clip the same item_id at that time on the same track with in = the clip's in + (cut time - its start).",
-    );
-  }
   let refs: TrackRef[];
   if (a.tracks) refs = a.tracks.map(parseTrack);
   else {
@@ -150,9 +221,68 @@ commands.split_clip = async (a) => {
   }
   for (const t of refs) await getTrack(seq, t);
   const time = tickAt(a.time, rate);
-  await commit(p, "split", () => refs.map((t) => editor.createRazorTrackAction!(mediaTypeOf(t), t.index, time, true, C.MediaType.VIDEO)));
-  return changed(seq, refs, { time: secs(time) });
+  if (typeof editor.createRazorTrackAction === "function") {
+    await commit(p, "split", () => refs.map((t) => editor.createRazorTrackAction!(mediaTypeOf(t), t.index, time, true, C.MediaType.VIDEO)));
+    return changed(seq, refs, { time: secs(time) });
+  }
+  return splitByCloning(p, seq, refs, secs(time), rate);
 };
+
+/**
+ * The razor, built from edits that work (Premiere 27.0 has no razor action; checked live): each clip crossing the
+ * cut is cloned after the end of everything (a clone keeps its effects and keyframes, at the same timeline times:
+ * seen live), the original's tail and the clone's head are trimmed to the cut (by whole frames), and the clone moves
+ * into the gap. A clone of a video clip doesn't bring its audio (seen live): every crossing clip is cloned itself.
+ * Trims come before the move: a move onto a clip overlaps it.
+ */
+async function splitByCloning(p: Project, seq: Sequence, refs: TrackRef[], time: number, rate: FrameRate): Promise<Record<string, unknown>> {
+  const frame = 1 / (rate.value || 30);
+  const crossing: ClipAt[] = [];
+  for (const t of refs) for (const c of await trackClips(await getTrack(seq, t), t)) if (c.start < time - frame / 2 && c.end > time + frame / 2) crossing.push(c);
+  if (!crossing.length) fail("NOT_FOUND", `No clip crosses ${time} s on ${refs.map(trackName).join(", ")}.`, "get_sequence shows where the clips are.");
+  const nv = await seq.getVideoTrackCount();
+  const na = await seq.getAudioTrackCount();
+  const all: TrackRef[] = [];
+  for (let i = 0; i < nv; i++) all.push({ kind: "V", index: i });
+  for (let i = 0; i < na; i++) all.push({ kind: "A", index: i });
+  const scratch = secs(tickAt(Math.ceil((await tracksEnd(seq, all)) + 1), rate));
+  const editor = ppro.SequenceEditor.getEditor(seq);
+  const ids = crossing.map((c) => c.id);
+  // one clone a transaction, each clip looked up again (the last commit changed the sequence)
+  for (const c of crossing) {
+    let it = (await settled(() => findClip(seq, c.id))).item;
+    await commit(p, "split: copy", () => [editor.createCloneTrackItemAction(it, tickAt(scratch - c.start, rate), 0, 0, true, false)], async () => {
+      it = (await findClip(seq, c.id)).item;
+    });
+  }
+  const clonesAt = async () => {
+    const out: ClipAt[] = [];
+    for (const c of crossing) {
+      const hit = (await trackClips(await getTrack(seq, c.track), c.track)).find((x) => Math.abs(x.start - scratch) < frame / 2);
+      if (!hit) fail("PR_ERROR", `Premiere did not copy ${c.id} to split it.`, `Read get_sequence: a copy may be left after ${scratch} s.`);
+      out.push(hit);
+    }
+    return out;
+  };
+  let originals = await settled(() => findClips(seq, ids));
+  await commit(p, "split: end the first part", () => originals.map((c) => c.item.createSetEndAction(tickAt(time, rate))), async () => {
+    originals = await findClips(seq, ids);
+  });
+  const byFrames = (cur: TickTime, target: number) =>
+    ppro.TickTime.createWithTicks(String(cur.ticksNumber + Math.round((target - cur.seconds) * rate.value) * rate.ticksPerFrame));
+  let clones = await settled(clonesAt);
+  let ins = await settled(() => inOrder(clones, (c) => c.item.getInPoint()));
+  await commit(p, "split: start the second part", () => clones.map((c, i) => c.item.createSetInPointAction(byFrames(ins[i], ins[i].seconds + (time - crossing[i].start)))), async () => {
+    clones = await clonesAt();
+    ins = await inOrder(clones, (c) => c.item.getInPoint());
+  });
+  const look = async () => {
+    clones = (await inOrder(crossing, async (c) => (await trackClips(await getTrack(seq, c.track), c.track)).at(-1)!)) as ClipAt[];
+  };
+  await settled(look);
+  await commit(p, "split: move into place", () => clones.map((c) => c.item.createMoveAction(tickAt(time - c.start, rate))), look);
+  return changed(seq, crossing.map((c) => c.track), { time, split: ids });
+}
 
 /** A transition's match name from a match name or words in it ("cross dissolve"). */
 async function transitionName(want: string | undefined): Promise<string> {
@@ -178,8 +308,10 @@ commands.transition = async (a) => {
     // clip is looked up again each time because a change leaves it invalid.
     for (const c of clips) {
       for (const start of sides) {
-        const item = (await findClip(seq, c.id)).item as VideoClipTrackItem;
-        await commit(p, "remove transition", () => [item.createRemoveVideoTransitionAction(start ? C.TransitionPosition.START : C.TransitionPosition.END)]);
+        let item = (await findClip(seq, c.id)).item as VideoClipTrackItem;
+        await commit(p, "remove transition", () => [item.createRemoveVideoTransitionAction(start ? C.TransitionPosition.START : C.TransitionPosition.END)], async () => {
+          item = (await findClip(seq, c.id)).item as VideoClipTrackItem;
+        });
       }
     }
     return changed(seq, clips.map((c) => c.track));
@@ -188,7 +320,10 @@ commands.transition = async (a) => {
   const jobs: Array<{ c: ClipAt; start: boolean; tr: unknown }> = [];
   for (const c of clips) for (const start of sides) jobs.push({ c, start, tr: await ppro.TransitionFactory.createVideoTransition(match) });
   for (const { c, start, tr } of jobs) {
-    const item = (await findClip(seq, c.id)).item as VideoClipTrackItem;
+    let item = (await findClip(seq, c.id)).item as VideoClipTrackItem;
+    const fresh = async () => {
+      item = (await findClip(seq, c.id)).item as VideoClipTrackItem;
+    };
     await commit(p, "add transition", () => {
       const o = new ppro.AddTransitionOptions();
       o.setApplyToStart(start);
@@ -196,7 +331,7 @@ commands.transition = async (a) => {
       o.setForceSingleSided(!!a.single_sided);
       if (a.alignment !== undefined) o.setTransitionAlignment(a.alignment);
       return [item.createAddVideoTransitionAction(tr as Parameters<VideoClipTrackItem["createAddVideoTransitionAction"]>[0], o)];
-    });
+    }, fresh);
   }
   return changed(seq, clips.map((c) => c.track), { transition: match });
 };

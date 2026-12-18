@@ -234,20 +234,27 @@ commands.grade = async (a) => {
   const writes = Object.keys(settings).length || a.reset;
   if (writes) {
     // Every clip's settings in one transaction: one undo step (seen live, several parameters apply together).
-    const targets = await settled(async () => {
+    const look = async () => {
       const out = [];
       for (const id of a.clips as string[]) {
         const comp = (await lumetris(await findClip(seq, id)))[which - 1].comp;
         out.push(gradeParams(comp));
       }
       return out;
-    });
-    await commit(p, "grade", () =>
-      targets.flatMap((ps) =>
-        Object.entries(ps)
-          .filter(([key]) => key in settings || a.reset)
-          .map(([key, { param }]) => param.createSetValueAction(param.createKeyframe(key in settings ? settings[key] : GRADE[key][2]), true)),
-      ),
+    };
+    let targets = await settled(look);
+    await commit(
+      p,
+      "grade",
+      () =>
+        targets.flatMap((ps) =>
+          Object.entries(ps)
+            .filter(([key]) => key in settings || a.reset)
+            .map(([key, { param }]) => param.createSetValueAction(param.createKeyframe(key in settings ? settings[key] : GRADE[key][2]), true)),
+        ),
+      async () => {
+        targets = await look();
+      },
     );
   }
   const out = [];
@@ -290,11 +297,17 @@ commands.apply_effect = async (a) => {
     if (!comp) fail("NOT_FOUND", `Premiere has no ${video ? "video" : "audio"} effect "${a.effect}".`, `list_effects kind ${video ? "video" : "audio"} lists them.`);
     jobs.push({ chain: await chainOf(c), comp });
   }
-  await commit(p, "apply effect", () =>
-    jobs.map((j) => {
-      const chain = j.chain as VideoComponentChain;
-      return a.index !== undefined ? chain.createInsertComponentAction(j.comp as Component, a.index) : chain.createAppendComponentAction(j.comp as Component);
-    }),
+  await commit(
+    p,
+    "apply effect",
+    () =>
+      jobs.map((j) => {
+        const chain = j.chain as VideoComponentChain;
+        return a.index !== undefined ? chain.createInsertComponentAction(j.comp as Component, a.index) : chain.createAppendComponentAction(j.comp as Component);
+      }),
+    async () => {
+      for (const [i, c] of clips.entries()) jobs[i].chain = await chainOf(await findClip(seq, c.id));
+    },
   );
   const out = [];
   for (const c of clips) out.push({ clip: c.id, effects: (await componentsOf(await chainOf(c))).map((x) => `${x.index} ${x.name}`) });
@@ -310,7 +323,14 @@ commands.remove_effect = async (a) => {
   // The API removes even Motion (seen live), which leaves a clip Premiere's UI can't repair: refuse built-ins.
   const builtIn = found.find((f) => BUILT_IN.test(f.match));
   if (builtIn) fail("BAD_ARGS", `${builtIn.name} is built into every clip and can't be removed.`, "set_param it instead (e.g. Opacity 0, Scale 100, Level -96 dB).");
-  await commit(p, "remove effect", () => found.map((f) => (f.chain as VideoComponentChain).createRemoveComponentAction(f.comp)));
+  await commit(
+    p,
+    "remove effect",
+    () => found.map((f) => (f.chain as VideoComponentChain).createRemoveComponentAction(f.comp)),
+    async () => {
+      for (const [i, c] of clips.entries()) found[i] = await findComponent(await findClip(seq, c.id), found[i].index);
+    },
+  );
   return { removed: found[0].name, clips: clips.map((c) => c.id) };
 };
 
@@ -373,30 +393,33 @@ commands.edit_keyframes = async (a) => {
     });
   let { f, param } = await lookup();
   const changed: string[] = [];
+  let pr = param;
+  const fresh = async () => {
+    pr = (await lookup()).param;
+  };
   if (a.delete === "all") {
-    if (param.isTimeVarying()) {
-      const pr = param;
-      await commit(p, "delete keyframes", () => [pr.createSetTimeVaryingAction(false)]);
+    if (pr.isTimeVarying()) {
+      await commit(p, "delete keyframes", () => [pr.createSetTimeVaryingAction(false)], fresh);
       changed.push("all deleted");
     }
   } else if (Array.isArray(a.delete)) {
     for (const t of a.delete as number[]) {
-      const pr = (await lookup()).param;
+      await fresh();
       const at = keyAt(pr, t, k);
       if (!at) fail("NOT_FOUND", `No keyframe at ${t} s.`, "edit_keyframes without changes lists them.");
-      await commit(p, "delete keyframe", () => [pr.createRemoveKeyframeAction(at, true)]);
+      await commit(p, "delete keyframe", () => [pr.createRemoveKeyframeAction(at, true)], fresh);
       changed.push(`deleted ${t}`);
     }
   }
   if (a.from !== undefined) {
-    const pr = (await lookup()).param;
-    await commit(p, "delete keyframes", () => [pr.createRemoveKeyframeRangeAction(paramTime(a.from, k), paramTime(a.to, k), true)]);
+    await fresh();
+    await commit(p, "delete keyframes", () => [pr.createRemoveKeyframeRangeAction(paramTime(a.from, k), paramTime(a.to, k), true)], fresh);
     changed.push(`deleted ${a.from}-${a.to}`);
   }
   if (a.ease) {
-    const pr = (await lookup()).param;
+    await fresh();
     const at = a.times ? (a.times as number[]).map((t) => keyAt(pr, t, k) ?? fail("NOT_FOUND", `No keyframe at ${t} s.`)) : pr.getKeyframeListAsTickTimes();
-    await commit(p, "keyframe interpolation", () => at.map((t) => pr.createSetInterpolationAtKeyframeAction(t, constant("InterpolationMode", EASE[a.ease]), true)));
+    await commit(p, "keyframe interpolation", () => at.map((t) => pr.createSetInterpolationAtKeyframeAction(t, constant("InterpolationMode", EASE[a.ease]), true)), fresh);
     changed.push(`${a.ease} on ${at.length}`);
   }
   ({ f, param } = await lookup());
@@ -440,29 +463,41 @@ commands.set_param = async (a) => {
   const make = (pr: ComponentParam, v: unknown) => pr.createKeyframe(v as Parameters<ComponentParam["createKeyframe"]>[0]);
   if (a.keyframes === undefined) {
     const v = await paramValue(param, db ? fromDb(a.value) : a.value);
-    if (param.isTimeVarying()) {
-      await commit(p, "stop animation", () => [param.createSetTimeVaryingAction(false)]);
-      ({ f, param, index } = await lookup());
+    let pr = param;
+    const fresh = async () => {
+      pr = (await lookup()).param;
+    };
+    if (pr.isTimeVarying()) {
+      await commit(p, "stop animation", () => [pr.createSetTimeVaryingAction(false)], fresh);
+      await fresh();
     }
-    const pr = param;
-    await commit(p, "set parameter", () => [pr.createSetValueAction(make(pr, v), true)]);
+    await commit(p, "set parameter", () => [pr.createSetValueAction(make(pr, v), true)], fresh);
   } else {
     if (!(await param.areKeyframesSupported())) fail("UNSUPPORTED", `${f.name} ${param.displayName} can't be animated.`, "Pass value instead of keyframes.");
     const kfs: Array<{ time: TickTime; value: unknown; ease: string }> = [];
     for (const kf of a.keyframes) kfs.push({ time: paramTime(kf.time, k), value: await paramValue(param, db ? fromDb(kf.value) : kf.value), ease: kf.ease ?? "bezier" });
-    // Turning animation off drops the old keyframes; then the new ones, then their interpolation.
-    const p1 = param;
-    await commit(p, "clear keyframes", () => (p1.isTimeVarying() ? [p1.createSetTimeVaryingAction(false), p1.createSetTimeVaryingAction(true)] : [p1.createSetTimeVaryingAction(true)]));
-    const p2 = (await lookup()).param;
-    await commit(p, "add keyframes", () =>
-      kfs.map((x) => {
-        const kf = make(p2, x.value);
-        kf.position = x.time;
-        return p2.createAddKeyframeAction(kf);
-      }),
+    // Turning animation off drops the old keyframes; then the new ones, then their interpolation. Three
+    // transactions: in one, Premiere drops part of it (seen live, 27.0: the keyframes after a clear, or the
+    // interpolation of keyframes added in it). Each commit looks the parameter up again when it has to retry.
+    let pr = param;
+    const fresh = async () => {
+      pr = (await lookup()).param;
+    };
+    await commit(p, "clear keyframes", () => (pr.isTimeVarying() ? [pr.createSetTimeVaryingAction(false), pr.createSetTimeVaryingAction(true)] : [pr.createSetTimeVaryingAction(true)]), fresh);
+    await fresh();
+    await commit(
+      p,
+      "add keyframes",
+      () =>
+        kfs.map((x) => {
+          const kf = make(pr, x.value);
+          kf.position = x.time;
+          return pr.createAddKeyframeAction(kf);
+        }),
+      fresh,
     );
-    const p3 = (await lookup()).param;
-    await commit(p, "keyframe interpolation", () => kfs.map((x) => p3.createSetInterpolationAtKeyframeAction(x.time, constant("InterpolationMode", EASE[x.ease]), true)));
+    await fresh();
+    await commit(p, "keyframe interpolation", () => kfs.map((x) => pr.createSetInterpolationAtKeyframeAction(x.time, constant("InterpolationMode", EASE[x.ease]), true)), fresh);
   }
   const now = await lookup();
   return { clip: c.id, effect: now.f.name, param: await settled(() => paramInfo(now.param, now.index, paramTime(c.start, k), k, now.f.match)) };

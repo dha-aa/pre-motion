@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { Bridge } from "../src/bridge.ts";
 import { createServer } from "../src/server.ts";
-import { mergeArgs, precheck, resolveRefs } from "../src/tools/meta.ts";
+import { dropSuperseded, mergeArgs, precheck, resolveRefs } from "../src/tools/meta.ts";
 
 const stub: Bridge = { call: async () => ({}), warning: () => undefined, close: async () => {} };
 const { schemas } = createServer(stub).registry;
@@ -73,4 +73,13 @@ test("defaults: merged under each step of their tool (objects key by key, arrays
     { duration: 1, at: "start", clips: ["V1.2"] },
   ]);
   fails(() => precheck([{ tool: "transition", args: { clips: ["V1.1"] } }], { set_clip: { shift: 1 } }, schemas), /defaults names set_clip, which no step runs/);
+});
+
+test("results: a track a later step lists again is kept only there (its earlier clip ids are out of date)", () => {
+  const v1 = (n: number) => ({ id: "V1", clips: Array.from({ length: n }, (_, i) => ({ id: `V1.${i + 1}` })) });
+  const a1 = { id: "A1", clips: [] };
+  const out = dropSuperseded([{ placed: ["V1.1"], tracks: [v1(1), a1] }, { clip: "V1.1", param: { value: 1 } }, { tracks: [v1(2)] }, "text"]);
+  assert.deepEqual(out, [{ placed: ["V1.1"], tracks: [a1], tracks_later: ["V1"] }, { clip: "V1.1", param: { value: 1 } }, { tracks: [v1(2)] }, "text"]);
+  // every track superseded: no empty list
+  assert.deepEqual(dropSuperseded([{ tracks: [v1(1)] }, { tracks: [v1(2)] }])[0], { tracks_later: ["V1"] });
 });

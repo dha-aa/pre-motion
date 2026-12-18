@@ -13,6 +13,12 @@ export interface PluginInternals {
   scan(): Promise<void>;
   conns: Map<string, { ws: WebSocket | null }>;
   queue: unknown[];
+  /** Multiplies every retry wait (core.ts pause); the harness uses 0.1. */
+  setWaitScale(k: number): void;
+  /** The mode the server last sent ("mode" message): patient while Media Intelligence is on. */
+  isPatient(): boolean;
+  /** A server's message, as the plugin's WebSocket hands it over (call, cancel, usage). */
+  onMessage(ws: { readyState: number; send(text: string): void }, text: string): void;
   /** The token meter each server sent (by connection). */
   usage: Map<unknown, { calls: number; tokens: number }>;
   setBridgeDir(d: string): void;
@@ -42,6 +48,8 @@ export function loadPlugin(opts: { home?: string; build?: string; razor?: boolea
   });
   const src = opts.build ? SRC.replace(/const PLUGIN_BUILD = "[^"]*"/, `const PLUGIN_BUILD = "${opts.build}"`) : SRC;
   vm.runInContext(src, ctx, { filename: "plugin/js/main.js" });
+  // the fake answers at once: retry waits (about 30 s at most in Premiere) shortened tenfold
+  internals.setWaitScale(0.1);
   // Results and errors cross the wire as JSON (errors mapped by the plugin's toErr, as its queue does);
   // round-trip them so tests compare plain values, not vm-realm arrays.
   const raw = internals.commands;

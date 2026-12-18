@@ -146,6 +146,9 @@ export interface FakeState {
   stale?: boolean;
   /** Settling, for reads: the next clip read throws once (seen live, 27.0: a command sent right after another). */
   staleRead?: boolean;
+  /** Settling, for markers: the next marker list read throws once (seen live, 27.0: beat_markers' markers were
+   * added, then reading them back threw "no longer valid"). */
+  staleMarkers?: boolean;
   /** Tests: actions (by method name) Premiere refuses with "no longer valid", however long the plugin waits. */
   refuse?: (what: string) => boolean;
 }
@@ -156,10 +159,15 @@ function guard(state: FakeState, what: string): void {
   if (state.refuse?.(what)) throw new Error("The script object is no longer valid.");
 }
 
-/** A parameter action made while Premiere is still settling from the last transaction (settling mode). */
-function settle(state: FakeState): void {
+/** A parameter action made while Premiere is still settling from the last transaction (settling mode). The object
+ * that was refused stays refused until it is looked up again (getParam): in real use, retrying with the same
+ * parameter failed for 8 s straight (set_param keyframes, 91 of 201 calls, Premiere 27.0), so a fresh lookup is
+ * what the plugin must do. */
+function settle(state: FakeState, param?: { lost?: boolean }): void {
+  if (param?.lost) throw new Error("The script object is no longer valid.");
   if (state.stale) {
     state.stale = false;
+    if (param) param.lost = true;
     throw new Error("The script object is no longer valid.");
   }
 }
@@ -177,6 +185,8 @@ class Param {
   /** A Premiere text layer's Source Text (seen live, 26.5.2 and 27.0): unreadable and unwritable from a script.
    * 27.0 has MogrtText, but this parameter takes Premiere's internal ArbData, which the API can't build. */
   sealedText = false;
+  /** Refused while Premiere settled: invalid until looked up again (settle). */
+  lost = false;
   constructor(state: FakeState, displayName: string, value: unknown, animatable: boolean = true) {
     this.state = state;
     this.displayName = displayName;
@@ -226,12 +236,12 @@ class Param {
   }
   createSetValueAction(kf: { raw: unknown }): Action {
     guard(this.state, "createSetValueAction");
-    settle(this.state);
+    settle(this.state, this);
     return { apply: () => (this.value = kf.raw instanceof MogrtText ? kf.raw : this.stored(kf.raw)) };
   }
   createSetTimeVaryingAction(on: boolean): Action {
     guard(this.state, "createSetTimeVaryingAction");
-    settle(this.state);
+    settle(this.state, this);
     return {
       apply: () => {
         this.timeVarying = on;
@@ -244,7 +254,7 @@ class Param {
   }
   createAddKeyframeAction(kf: { value: { value: unknown }; position: TickTime }): Action {
     guard(this.state, "createAddKeyframeAction");
-    settle(this.state);
+    settle(this.state, this);
     return {
       apply: () => {
         if (!this.timeVarying) throw new Error("keyframe on a parameter that is not time varying");
@@ -254,7 +264,7 @@ class Param {
   }
   createSetInterpolationAtKeyframeAction(t: TickTime, mode: number): Action {
     guard(this.state, "createSetInterpolationAtKeyframeAction");
-    settle(this.state);
+    settle(this.state, this);
     return {
       apply: () => {
         if (!this.keyframes.has(t.ticksNumber)) throw new Error("no keyframe at that time");
@@ -309,7 +319,10 @@ class Component {
     return this.params.length;
   }
   getParam(i: number) {
-    return this.params[i];
+    const p = this.params[i];
+    // a new lookup hands out a valid object again (settle)
+    if (p) p.lost = false;
+    return p;
   }
 }
 
@@ -713,6 +726,10 @@ class Markers {
     this.list = list;
   }
   getMarkers() {
+    if (this.state.staleMarkers) {
+      this.state.staleMarkers = false;
+      throw new Error("The script object is no longer valid.");
+    }
     for (const [i, m] of this.list.entries()) if (m.dead) this.list[i] = m.revive();
     return [...this.list];
   }
@@ -1156,7 +1173,7 @@ export class Project {
       return false;
     }
     this.state.transactions.push(name);
-    if (this.state.settling) this.state.stale = this.state.staleRead = true;
+    if (this.state.settling) this.state.stale = this.state.staleRead = this.state.staleMarkers = true;
     return true;
   }
   props = new Map<string, string>();
@@ -1299,7 +1316,10 @@ class SequenceEditor {
         const track = this.seq.track(list, idx);
         const start = ti.start + offset.seconds;
         track.clear(start, start + ti.end - ti.start);
-        track.add(new TrackItem(this.state, ti.name, start, start + ti.end - ti.start, ti.inPoint, ti.item, new Chain(this.state, [...ti.chain.components])));
+        // a copy owns its effects: the same values and keyframes, changed apart from the original (seen live)
+        const copyParam = (q: Param) => Object.assign(Object.create(Object.getPrototypeOf(q)), q, { keyframes: new Map(q.keyframes), interp: new Map(q.interp), lost: false }) as Param;
+        const comps = ti.chain.components.map((k) => new Component(k.displayName, k.matchName, k.params.map(copyParam), k.builtIn));
+        track.add(new TrackItem(this.state, ti.name, start, start + ti.end - ti.start, ti.inPoint, ti.item, new Chain(this.state, comps)));
       },
     };
   }

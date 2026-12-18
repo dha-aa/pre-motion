@@ -71,44 +71,153 @@ function tickAt(s: number, rate?: FrameRate): TickTime {
 /**
  * Waits between tries when Premiere says objects are "no longer valid". Usually that clears in well under a
  * second after a transaction, but at times (seen live, 27.0, no trigger found: not a count of objects or markers)
- * Premiere refuses new actions for seconds; waiting rides it out. About 8 s in all, and 16 s for a whole command.
+ * Premiere refuses new actions for a while; waiting rides it out. Measured live (27.0, place_clip with a range
+ * repeated): about 10 ms a call normally; refusals of 8-30 s now and then, after which everything works again (two
+ * calls succeeded after 28.7 s of retries; one gave up at the old 8 s and Premiere took changes again 17 s later).
+ * So about 30 s in all, inside the server's 60 s timeout (a cancelled command stops waiting: pause), and 16 s for a
+ * whole command.
  */
-const BACKOFF = [60, 120, 250, 500, 1000, 2000, 4000];
+const BACKOFF = [60, 120, 250, 500, 1000, 2000, 4000, 4000, 6000, 6000, 6000];
 const COMMAND_BACKOFF = [100, 250, 500, 1000, 2000, 4000, 8000];
+/** Tests shorten every wait (the fake has no real timing). */
+let waitScale = 1;
+/** Patient mode, set by the server (bridge.ts "mode"): Premiere's Media Intelligence is on, so changes get the whole
+ * BACKOFF (~30 s); otherwise QUICK_TRIES (~8 s), so a real failure comes back sooner. */
+let patient = false;
+const QUICK_TRIES = 7;
+const tries = () => (patient ? BACKOFF.length : QUICK_TRIES);
 
 /** Transactions committed so far, by any command: a command that failed before committing any changed nothing. */
 let commits = 0;
 
+/** The command running now (set by the queue, bridge.ts). The server cancels it when it stops waiting (its timeout):
+ * the command then stops at its next wait or commit instead of holding the queue, which made every later call time
+ * out too (seen in real use: runs of 11 timeouts, reads answered after 80-125 s). */
+let current: { cancelled: boolean; ws?: unknown; id?: number } | null = null;
+
+function stopIfCancelled(): void {
+  if (current?.cancelled) {
+    fail("TIMEOUT", "Stopped: the server stopped waiting for this call.", "Changes it made before stopping stay: read the target again (get_sequence, get_clip) before retrying.");
+  }
+}
+
+/** What the running command waited on Premiere for (each step's name, once): a result that waited over 2 s says so,
+ * so a slow call is explained and the step Premiere held up is known. */
+let waitedOn: string[] = [];
+
+/** Waits between tries; a cancelled command stops here. */
+async function pause(ms: number, on = "a read"): Promise<void> {
+  if (!waitedOn.includes(on)) waitedOn.push(on);
+  await new Promise((r) => setTimeout(r, ms * waitScale));
+  stopIfCancelled();
+}
+
+const noLongerValid = (e: unknown) => /no longer valid/i.test(toErr(e).message);
+
 /**
- * Runs a command. Right after a transaction Premiere briefly says even freshly looked-up objects are "no longer
+ * Whether Premiere accepts changes now: an action on the active sequence's first clip is built and dropped
+ * (building changes nothing, and it throws "no longer valid" while Premiere refuses changes). Measured live (27.0,
+ * Media Intelligence on): refusals of 8-18 s about every 30 s, accepted in between, when a whole command takes
+ * ~0.1 s. No project, sequence or clip: nothing to refuse.
+ */
+async function acceptsChanges(): Promise<boolean> {
+  try {
+    const p = await ppro.Project.getActiveProject();
+    const seq = p ? await p.getActiveSequence() : null;
+    if (!p || !seq) return true;
+    let param: ComponentParam | null = null;
+    for (const kind of ["V", "A"] as const) {
+      const n = await trackCount(seq, kind);
+      for (let i = 0; i < n && !param; i++) {
+        const items = (kind === "V" ? await seq.getVideoTrack(i) : await seq.getAudioTrack(i)).getTrackItems(C.TrackItemType.CLIP, false) as Clip[];
+        if (items.length) param = (await items[0].getComponentChain()).getComponentAtIndex(0).getParam(0);
+      }
+      if (param) break;
+    }
+    if (!param) return true;
+    const probe = param;
+    let ok = true;
+    p.lockedAccess(() => {
+      try {
+        probe.createSetTimeVaryingAction(probe.isTimeVarying());
+      } catch (e) {
+        ok = !noLongerValid(e);
+      }
+    });
+    return ok;
+  } catch (e) {
+    return !noLongerValid(e);
+  }
+}
+
+/** Waits in the queue until Premiere accepts changes, before the command changes anything: a command stopped
+ * halfway by a refusal left the timeline half-edited (remove_silence: the take deleted, its pieces not laid). Up to
+ * ~10 s, ~45 s in patient mode; then BUSY with nothing changed. */
+async function untilReady(): Promise<void> {
+  const started = Date.now();
+  const budget = patient ? 45_000 : 10_000;
+  for (let step = 250; ; step = Math.min(step * 2, 2000)) {
+    if (await acceptsChanges()) return;
+    if (Date.now() - started > budget * waitScale) {
+      fail(
+        "BUSY",
+        `Premiere is refusing changes right now (for ${round((Date.now() - started) / 1000, 10)} s): nothing was changed.`,
+        "It may be analysing newly imported media (Media Intelligence), or another plugin may be editing the timeline. Try again in a minute.",
+      );
+    }
+    await pause(step, "Premiere busy (before starting)");
+  }
+}
+
+/**
+ * Runs a command (changes: it changes the project, so it first waits until Premiere accepts changes). Right after a transaction Premiere briefly says even freshly looked-up objects are "no longer
  * valid" (seen live, 27.0: the first read of a command sent straight after another one). A command that failed
  * that way before committing anything changed nothing, so it runs again a moment later. An error after some of its
  * changes were made says so, so it isn't simply sent again (which would do them twice).
  */
-async function runCommand(fn: (a: Args) => Promise<unknown>, args: Args): Promise<unknown> {
+async function runCommand(fn: (a: Args) => Promise<unknown>, args: Args, changes = false): Promise<unknown> {
+  const started = Date.now();
+  waitedOn = [];
+  if (changes) await untilReady();
+  const waited = (r: unknown) => {
+    const s = (Date.now() - started) / 1000;
+    if (s > 2 && waitedOn.length && r && typeof r === "object" && !Array.isArray(r)) return { ...(r as object), waited: { s: round(s, 10), on: waitedOn } };
+    return r;
+  };
   for (let i = 0; ; i++) {
     const before = commits;
     try {
-      return await fn(args);
+      return waited(await fn(args));
     } catch (e) {
       const err = toErr(e);
       const made = commits - before;
-      if (!made && i < COMMAND_BACKOFF.length && /no longer valid/i.test(err.message)) {
-        await new Promise((r) => setTimeout(r, COMMAND_BACKOFF[i]));
+      if (!made && i < COMMAND_BACKOFF.length && noLongerValid(e) && !current?.cancelled) {
+        await pause(COMMAND_BACKOFF[i], "the whole call");
         continue;
       }
-      if (made) fail(err.code, `${err.message} (Premiere had already made ${made} change${made > 1 ? "s" : ""} for this call)`, `Part of it was done: read the result's target again (get_sequence, get_clip) before retrying. ${err.hint ?? ""}`.trim());
+      const s = (Date.now() - started) / 1000;
+      const busy = s > 2 && waitedOn.length ? ` Premiere refused changes for ${round(s, 10)} s (${waitedOn.join(", ")}): it may be analysing newly imported media (Media Intelligence), which ends by itself: read the target again, then retry in a minute.` : "";
+      if (made) fail(err.code, `${err.message} (Premiere had already made ${made} change${made > 1 ? "s" : ""} for this call)`, `Part of it was done: read the result's target again (get_sequence, get_clip) before retrying.${busy} ${err.hint ?? ""}`.trim());
+      if (busy) fail(err.code, err.message, `${err.hint ?? ""}${busy}`.trim());
       throw e;
     }
   }
 }
 
-/** Makes actions under the project lock (required since 26.3) and commits them as one undo step. make() may
- * return no actions: nothing to do. Right after a transaction Premiere briefly says objects are "no longer valid",
- * even freshly looked-up ones (seen live, 27.0: a parameter between two commits of set_param). That throws while
- * make() builds the actions, before executeTransaction, so nothing was applied and they are built again a moment
- * later. An error from the transaction itself is never retried. */
-async function commit(p: Project, name: string, make: () => Action[]): Promise<void> {
+/**
+ * Makes actions under the project lock (required since 26.3) and commits them as one undo step. make() may return
+ * no actions: nothing to do.
+ *
+ * Right after a transaction Premiere briefly says objects are "no longer valid", even freshly looked-up ones (seen
+ * live, 27.0: a parameter between two commits of set_param). That throws while make() builds the actions, before
+ * executeTransaction, so nothing was applied and they are built again a moment later. The objects make() uses must
+ * be looked up again for that: an object Premiere called invalid stays invalid, so rebuilding from it fails every
+ * time (in real use set_param's keyframes failed 45% of the time this way, after its first commit). refresh()
+ * looks them up again before each new try; pass it whenever make() uses a clip, component, parameter or marker
+ * read before the commit. An error from the transaction itself is never retried.
+ */
+async function commit(p: Project, name: string, make: () => Action[], refresh?: () => Promise<void>): Promise<void> {
+  stopIfCancelled();
   for (let i = 0; ; i++) {
     let ok = false;
     let empty = false;
@@ -132,8 +241,11 @@ async function commit(p: Project, name: string, make: () => Action[]): Promise<v
     });
     if (error) {
       const e = (error as { e: unknown }).e;
-      if (!started && i < BACKOFF.length && /no longer valid/i.test(toErr(e).message)) {
-        await new Promise((r) => setTimeout(r, BACKOFF[i]));
+      // Without refresh() the same objects are used again: two quick tries (a make() that looks objects up itself),
+      // then the error, so runCommand runs the whole command again with fresh lookups when nothing was committed.
+      if (!started && i < (refresh ? tries() : 2) && noLongerValid(e)) {
+        await pause(BACKOFF[i], name);
+        if (refresh) await settled(refresh);
         continue;
       }
       throw e;
@@ -151,8 +263,8 @@ async function settled<T>(read: () => Promise<T>): Promise<T> {
     try {
       return await read();
     } catch (e) {
-      if (i >= BACKOFF.length || !/no longer valid/i.test(toErr(e).message)) throw e;
-      await new Promise((r) => setTimeout(r, BACKOFF[i]));
+      if (i >= tries() || !noLongerValid(e)) throw e;
+      await pause(BACKOFF[i]);
     }
   }
 }
@@ -255,8 +367,16 @@ async function clipInfo(c: ClipAt): Promise<Record<string, unknown>> {
   return o;
 }
 
-/** Tracks top to bottom as Premiere shows them (Vn..V1, then A1..An), each with its clips. */
-async function listTracks(seq: Sequence, only?: TrackRef[], from?: number, to?: number): Promise<Record<string, unknown>[]> {
+/** What an edit returns for each clip: its id, name and timing (5 Premiere requests a clip, against 11 for
+ * clipInfo). get_sequence has the rest. Every request a command makes is load on Premiere's scripting layer, which
+ * crashed Premiere 27 under heavy scripting (twice, seen live). */
+async function clipBrief(c: ClipAt): Promise<Record<string, unknown>> {
+  const it = c.item;
+  return { id: c.id, name: await it.getName(), start: c.start, end: c.end, in: secs(await it.getInPoint()), out: secs(await it.getOutPoint()) };
+}
+
+/** Tracks top to bottom as Premiere shows them (Vn..V1, then A1..An), each with its clips (brief: clipBrief). */
+async function listTracks(seq: Sequence, only?: TrackRef[], from?: number, to?: number, brief = false): Promise<Record<string, unknown>[]> {
   const nv = await seq.getVideoTrackCount();
   const na = await seq.getAudioTrackCount();
   const refs: TrackRef[] = [];
@@ -270,7 +390,7 @@ async function listTracks(seq: Sequence, only?: TrackRef[], from?: number, to?: 
     if (track.name && track.name !== `${t.kind === "V" ? "Video" : "Audio"} ${t.index + 1}`) o.name = track.name;
     if (await track.isMuted()) o.muted = true;
     const clips = (await trackClips(track, t)).filter((c) => (from === undefined || c.end > from) && (to === undefined || c.start < to));
-    o.clips = await inOrder(clips, clipInfo);
+    o.clips = await inOrder(clips, brief ? clipBrief : clipInfo);
     if (t.kind === "V") {
       // Transitions come back as null items (seen live, 26.5): only their number is known.
       const n = track.getTrackItems(C.TrackItemType.TRANSITION, false).length;
@@ -281,10 +401,10 @@ async function listTracks(seq: Sequence, only?: TrackRef[], from?: number, to?: 
   return out;
 }
 
-/** The tracks an edit touched, as they are now: edits return these so the model has the new clip ids. */
+/** The tracks an edit touched, as they are now (clips brief): edits return these so the model has the new clip ids. */
 async function changed(seq: Sequence, refs: TrackRef[], extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
   const uniq = refs.filter((t, i) => refs.findIndex((u) => u.kind === t.kind && u.index === t.index) === i);
-  return { ...extra, tracks: await settled(() => listTracks(seq, uniq)) };
+  return { ...extra, tracks: await settled(() => listTracks(seq, uniq, undefined, undefined, true)) };
 }
 
 // ---------------------------------------------------------------- project items

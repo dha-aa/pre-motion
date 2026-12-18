@@ -2,11 +2,17 @@
 import { readdirSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import * as z from "zod/v4";
-import { ALLOWED_DIRS, PRESET_DIRS } from "../config.ts";
+import { ALLOWED_DIRS, PREMIERE_PREFS_CHECK, PRESET_DIRS } from "../config.ts";
 import { assertAllowed } from "../sandbox.ts";
 import type { ToolRegistry } from "./registry.ts";
 import { itemId, LABELS } from "./schemas.ts";
 import { guideState } from "../guide.ts";
+import { mediaIntelligenceOn } from "../premiere-prefs.ts";
+
+/** Said once a session, on the first get_project, while Media Intelligence is on. */
+let toldMediaIntelligence = false;
+const MEDIA_INTELLIGENCE_NOTE =
+  "Premiere's Media Intelligence (visual search) is on: after an import it analyses the new clips in the background, and meanwhile Premiere refuses changes for up to ~30 s at a time. pre-motion is patient meanwhile (waits up to ~30 s a change, 120 s a call; results say waited); it ends by itself. Import first and edit a little later when you can; don't retry a slow call at once.";
 
 const projectPath = z.string().min(1).describe("Absolute path of a .prproj file");
 
@@ -77,7 +83,16 @@ export function registerProjectTools(r: ToolRegistry): void {
     }),
     (a) => a,
     // Until the model has read the guide, point it there (Claude Code shows only tool names until one is loaded).
-    (res) => (guideState.read || !res || typeof res !== "object" ? res : { ...res, guide: "Call guide first: which tool does each job, with checked examples (no Premiere needed)." }),
+    (res) => {
+      if (!res || typeof res !== "object") return res;
+      let out = res as Record<string, unknown>;
+      if (!guideState.read) out = { ...out, guide: "Call guide first: which tool does each job, with checked examples (no Premiere needed)." };
+      if (!toldMediaIntelligence && PREMIERE_PREFS_CHECK && mediaIntelligenceOn()) {
+        toldMediaIntelligence = true;
+        out = { ...out, premiere_settings: MEDIA_INTELLIGENCE_NOTE };
+      }
+      return out;
+    },
   );
 
   r.bridged(

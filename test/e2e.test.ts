@@ -64,6 +64,7 @@ async function startServer(env: Record<string, string> = {}, clientName = "e2e")
       PRE_MOTION_ALLOWED_DIRS: [allowed, join(root, "presets"), tmpdir()].join(":"),
       PRE_MOTION_PRESET_DIRS: join(root, "presets"),
       PRE_MOTION_CONNECT_WAIT_MS: "300",
+      PRE_MOTION_PREMIERE_PREFS: "0",
       // Never reach GitHub from tests.
       PRE_MOTION_DOCS_TREE_URL: "http://127.0.0.1:9/tree",
       PRE_MOTION_DOCS_RAW_URL: "http://127.0.0.1:9",
@@ -194,7 +195,8 @@ test("an edit from import to preview and export, through the real bridge", async
     ],
   });
   assert.equal(named.isError, false, JSON.stringify(named.json));
-  assert.deepEqual(named.json.results[0].tracks.map((t: { id: string }) => t.id), ["V1"]);
+  // step 1's V1 was listed again by step 2 (whose ids are current): only step 2 shows it; the reference used it whole
+  assert.deepEqual([named.json.results[0].tracks, named.json.results[0].tracks_later], [undefined, ["V1"]]);
   assert.equal(named.json.results[1].tracks[0].clips[1].name, "Second");
   assert.ok(named.json.results[2].summary);
 

@@ -24,7 +24,8 @@ npm run typecheck
   band-normalised spectral flux, tempo, beat tracking) · `src/check.ts` export checks and delivery (ffmpeg;
   ported from ae-motion) · `src/visibility.ts` which tools tools/list shows (Claude Code all; other clients the
   core, the rest named in the instructions and listed by load_tools) · `src/usage.ts` the token meter (results and
-  the tool list, sent to the panel as `usage` messages).
+  the tool list, sent to the panel as `usage` messages) · `src/premiere-prefs.ts` Premiere's preferences file
+  (Media Intelligence: `scripts/media-intelligence.ts`, the installer, get_project's note).
 - `scripts/`: `install.sh` (build, check, package, register), `register.ts` (Claude Desktop / Claude Code),
   `check.ts [--premiere]`, `client.ts` (stdio client for scripts and the live tests), `call.ts`, `build-plugin.ts`,
   `package-plugin.ts`. `test/live/run.ts`: the live tests (`npm run test:live`).
@@ -87,7 +88,9 @@ npm run typecheck
 - `getTrackItems(CLIP)` returns clips in time order.
 - No razor: `SequenceEditor` has createAddItemAction, createAddItemsAction (undocumented), createRemoveItemsAction,
   createInsertProjectItemAction, createOverwriteItemAction, createCloneTrackItemAction, insertMogrt*. split_clip
-  reports UNSUPPORTED.
+  clones each crossing clip after the end of everything, trims the original's tail and the clone's head, and moves
+  the clone into the gap (`splitByCloning`, checked live 27.0: frame-exact, the copy keeps effects and keyframes at
+  the same timeline times; cloning a video clip doesn't clone its audio, so each clip is cloned itself).
 - Exporter.exportSequenceFrame works with a folder path ending in "/" (preview_frame verified).
 
 - An object a transaction changed (marker, item, parameter, clip) is invalid afterwards ("The script object is no
@@ -179,20 +182,37 @@ duration reads 43200 s; its clip 5 s), create_sequence, place_clip with ranges, 
 keyframes, Volume on a mono file is "Internal Volume Mono"), batch, review_edit, preview_frame, find_presets,
 insert_mogrt, uxp_docs.
 - Right after a transaction, a freshly looked-up parameter can still be "no longer valid" when the next commit
-  builds its actions (set_param's keyframes landed, its interpolation commit failed). `commit` builds the actions
-  again a moment later: they throw before executeTransaction, so nothing was applied (the fake: `settling`).
+  builds its actions (set_param's keyframes landed, its interpolation commit failed). That object STAYS invalid:
+  rebuilding from it failed for 8 s straight in real use (set_param keyframes failed 91 of 201 calls, place_clip
+  with a range 13 of 27). So `commit(p, name, make, refresh)` looks the objects up again before each retry; pass
+  `refresh` whenever make() uses a clip, component, parameter or marker read before the commit. Without it commit
+  gives up after two quick tries and `runCommand` reruns the command if nothing was committed yet (the fake:
+  `settling`; a refused Param stays refused until `getParam` again).
 - The same at the start of a command sent straight after another one (set_param right after remove_silence's
   place_clip): its first read of the clip throws. `runCommand` (core.ts, used by the queue and the test harness)
   runs a command again when it failed that way before committing anything (`commits` counts transactions); an error
   after some of its changes says so. Server tools that edit in several calls (remove_silence, cut_to_beat) say what
   was already done when a later step fails (`steps`, tools/craft.ts).
+- Keyframes can't be set in one transaction (checked live, 27.0): with setTimeVarying(true) + add keyframes +
+  interpolation in one, the interpolation was dropped; with setTimeVarying(false, true) + add, the new keyframes
+  were dropped. set_param keeps its three commits.
+- The server cancels a call when its timeout passes; the plugin stops a running command at its next wait or commit
+  (`current`, `pause`, core.ts). Before that a stuck command held the queue and every later call timed out too
+  (runs of 11 timeouts in real use).
 - Dozens of add_marker calls in a few seconds jam marker creation: every createAddMarkerAction then throws "no
   longer valid", on any sequence or clip, for tens of seconds (other edits, and editing markers, still work); it
   clears by itself. 30 markers in ONE transaction all apply. So add_marker takes `times` (one transaction, one
   listing) and beat_markers uses it; when markers fail anyway beat_markers still returns the times.
 - More generally, at times Premiere refuses new actions of several kinds (markers, overwrite, item in/out) for
   seconds to a minute; clip and parameter actions kept working. No trigger found (not a count: 80 adds in a row
-  were fine later). Retries back off over ~8 s (commit, settled) and ~16 s (a whole command, `runCommand`).
+  were fine later). Measured (place_clip with a range, repeated): ~10 ms a call normally, refusals of 8-30 s now and
+  then, then all works again; the same run of the live suite passed one time and failed the next on it. Retries
+  back off over ~30 s (commit with refresh, settled) and ~16 s (a whole command, `runCommand`); tests scale waits
+  by 0.1 (`setWaitScale`).
+- Premiere 27.0.0 crashed again in the live suite (2026-12-18, after the stale-object fixes, before edits listed
+  clips briefly): in its event queue, making a component's script object for a clip (dvascripting
+  ScriptObject::InitializePendingAdapter > DoAddComponent > GetScriptComponentDefinition). The plugin listens to no
+  events then. Fewer requests a call is the only lever found; the next runs did not crash.
 - Premiere 27.0.0 CRASHED once during the live suite (EXC_BAD_ACCESS, Abort trap): an invalid access in its
   scripting layer while handing a finished request's result to the plugin (dvascripting
   AsyncScriptTaskQueue::ProcessPromiseQueue > ConvertNativeValueToNAPIValue > napi_wrap). A Premiere bug, likely the
@@ -200,6 +220,36 @@ insert_mogrt, uxp_docs.
   all clips together); it now sends one at a time. Since then: 5 full live suites in a row, no crash.
 - Premiere reports resolved paths (/private/var/... for the macOS temp folder /var/...): close_project compares
   paths with symlinks resolved (`samePath`).
+- OTHER UXP PLUGINS edit the same timeline: the user's Auto Ripple Magnetic (com.dhananjay.autoripple, installed in
+  UXP/Plugins/External) polls V1 every 180 ms and ripples gaps in its own transactions, on by default while its panel
+  is loaded. That invalidates pre-motion's objects and moves clips mid-edit (2026-12-18: suspected, not yet confirmed
+  by a run without it). Check for it before the live suite. While a call runs the server keeps
+  `~/.pre-motion/busy/<pid>.json` (WsBridge markBusy / markIdle) for such plugins to pause on.
+- Before a change (the server sends `changes: true` for tools not registered read-only, craft steps too), the plugin
+  waits in its queue until Premiere accepts changes (`untilReady` / `acceptsChanges`, core.ts: an action built on the
+  active sequence's first clip and dropped), ~10 s quick, ~45 s patient, then BUSY with nothing changed. A refusal
+  mid-command used to leave half-done edits (remove_silence: the take deleted, the pieces not laid). NOT YET PROVEN
+  LIVE: an A/B against `PRE_MOTION_WAIT_READY=0` (server sends no `changes`) was cut short by a crash. Run it first
+  in a fresh Premiere (restart, then alternate 0 / 1 several times) before relying on it.
+- Premiere 27.0 crashed four times on 2026-12-18 during heavy live testing (one Premiere session, dozens of runs):
+  the scripting event queue (InitializePendingAdapter), Core ML (Media Intelligence), V8 GC phantom callbacks, and a
+  UXP timer callback (napi_call_function from torq createTimersObject). Live results swung 14-24/24 under the same
+  conditions in between. Restart Premiere before a live run that has to mean something.
+- MEDIA INTELLIGENCE (Settings > Media Intelligence, pref BE.Prefs.MediaIntelligence.AnalyzeImportedMediaForMISO)
+  analyses every imported clip with Core ML in the background; while it runs Premiere refuses scripted changes for
+  4-30 s at a time, and Premiere crashed in Apple's Espresso (Core ML) during it (2026-12-18). Measured, 20 calls
+  each, on / off: keyframes 325 s / 0.09 s, markers 238 s / 0.5 s, values 58 s / 0.06 s, trims 26 s / 0.06 s. The API
+  can't change it (PreferenceKey has only AUTO_PEAK_GENERATION, IMPORT_WORKSPACE, SHOW_QUICKSTART_DIALOG; other keys:
+  "not valid"). The user KEEPS IT ON (visual search is part of their editing): pre-motion must cope: patient mode
+  (bridge `patient` reads the pref, sends {type:"mode"}; plugin `tries()`: ~30 s retries, 120 s calls; quick: ~8 s, 60 s). Seen 2026-12-18 (not measured apart): fast right after a Premiere restart, slower with each run's imports. Audio Volume keyframes still stalled now and then with it off (3 of 20, ending at retry
+  points); 36 Volume keyframe commits in one script did not: the cause is in set_param's path, not found yet.
+  Results that waited over 2 s carry `waited: {s, on}` (runCommand), errors say how long Premiere refused.
+- Setting a project item's in/out (createSetInOutPointsAction; subclips too) is what makes Premiere refuse changes
+  for 4-30 s afterwards (measured 2026-12-18: 25 placements with a range 133-248 s with 9-12 stalls, without a range
+  0.5-1.3 s and none). So place_clip puts a range into an EMPTY span by placing the whole item after the end of its
+  tracks, trimming the clips (clip in/out by whole frames) and moving them (`placeRange`, timeline.ts: 15 in 0.2 s).
+  createMoveAction onto other clips OVERLAPS them on the track (no overwrite): an occupied span, and insert, still go
+  through the item's in/out.
 - place_clip sets the item's source in/out, places, and puts them back: when a jam broke the putting back, the item
   kept the range and every later placement took only that. It now says so, with the edit_media call that fixes it.
 - `MogrtText` exists (getText / setText, font, size, faux styles, caps): `new ppro.MogrtText()`, setText, then

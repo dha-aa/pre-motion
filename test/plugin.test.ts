@@ -64,7 +64,9 @@ test("place_clip overwrite and insert, with a source range; returns the new clip
   const { run, a, b, project } = await setup();
   const r1 = await run.place_clip({ item_id: a, time: 0, video_track: "V1", audio_track: "A1", mode: "overwrite" });
   assert.deepEqual(r1.placed, ["V1.1", "A1.1"]);
-  assert.deepEqual(clipsOf(r1, "V1").map((c: any) => [c.id, c.start, c.end, c.item_id]), [["V1.1", 0, 10, a]]);
+  // edits list clips briefly (id, name, timing); get_sequence has the rest
+  assert.deepEqual(clipsOf(r1, "V1").map((c: any) => [c.id, c.start, c.end, c.item_id]), [["V1.1", 0, 10, undefined]]);
+  assert.equal(clipsOf(await run.get_sequence({ tracks: ["V1"] }), "V1")[0].item_id, a);
   // Insert at 4 s pushes the rest of the first clip right.
   const r2 = await run.place_clip({ item_id: b, time: 4, video_track: "V1", audio_track: "A1", mode: "insert", in: 2, out: 5 });
   assert.deepEqual(clipsOf(r2, "V1").map((c: any) => [c.start, c.end, c.in]), [[0, 4, 0], [4, 7, 2], [7, 13, 4]]);
@@ -92,7 +94,8 @@ test("set_clip moves, trims, renames and disables in one undo step", async () =>
   const before = state.transactions.length;
   const r = await run.set_clip({ clips: ["V1.1"], start: 2, end: 9, name: "Hook", enabled: false });
   assert.equal(state.transactions.length, before + 1);
-  assert.deepEqual(clipsOf(r, "V1")[0], { id: "V1.1", name: "Hook", start: 2, end: 9, in: 0, out: 7, item_id: a, enabled: false });
+  assert.deepEqual(clipsOf(r, "V1")[0], { id: "V1.1", name: "Hook", start: 2, end: 9, in: 0, out: 7 });
+  assert.deepEqual(clipsOf(await run.get_sequence({ tracks: ["V1"] }), "V1")[0], { id: "V1.1", name: "Hook", start: 2, end: 9, in: 0, out: 7, item_id: a, enabled: false });
   const headTrim = await run.set_clip({ clips: ["V1.1"], in: 1 });
   assert.deepEqual([clipsOf(headTrim, "V1")[0].start, clipsOf(headTrim, "V1")[0].end], [3, 9], "in trims the head");
   // 1.0123 s is not a frame at 30 fps: the trim moves by whole frames (1 s = 30 frames), so the cut stays on a frame.
@@ -126,10 +129,21 @@ test("duplicate_clip copies to the track above", async () => {
   assert.deepEqual(clipsOf(r, "V2").map((c: any) => [c.start, c.end]), [[2, 12]]);
 });
 
-test("split_clip: UNSUPPORTED on a Premiere without razor, cuts every track with it", async () => {
+test("split_clip without a razor (Premiere 27): copies, trims, moves; both parts keep their effects and keyframes", async () => {
   const old = await setup();
   await old.run.place_clip({ item_id: old.a, time: 0, video_track: "V1", audio_track: "A1" });
-  await rejects(old.run.split_clip({ time: 4 }), "UNSUPPORTED", /no razor/);
+  await old.run.place_clip({ item_id: old.b, time: 10, video_track: "V1", audio_track: "A1" });
+  await old.run.set_param({ clip: "V1.1", effect: "Motion", param: "Scale", keyframes: [{ time: 1, value: 100 }, { time: 8, value: 130 }] });
+  const s = await old.run.split_clip({ time: 4 });
+  assert.deepEqual(s.split, ["V1.1", "A1.1"]);
+  assert.deepEqual(clipsOf(s, "V1").map((c: any) => [c.start, c.end, c.in, c.out]), [[0, 4, 0, 4], [4, 10, 4, 10], [10, 20, 0, 10]]);
+  assert.deepEqual(clipsOf(s, "A1").map((c: any) => [c.start, c.end, c.in]), [[0, 4, 0], [4, 10, 4], [10, 20, 0]]);
+  const keys = async (id: string) => (await old.run.edit_keyframes({ clip: id, effect: "Motion", param: "Scale" })).keyframes.map((k: any) => [k.time, k.value]);
+  assert.deepEqual(await keys("V1.2"), [[1, 100], [8, 130]], "the second part keeps the animation at the same times");
+  // the parts are separate clips: changing one leaves the other
+  await old.run.set_param({ clip: "V1.2", effect: "Motion", param: "Scale", value: 150 });
+  assert.deepEqual(await keys("V1.1"), [[1, 100], [8, 130]]);
+  await rejects(old.run.split_clip({ time: 30 }), "NOT_FOUND", /No clip crosses/);
   const { run, a } = await setup({ razor: true });
   await run.place_clip({ item_id: a, time: 0, video_track: "V1", audio_track: "A1" });
   const r = await run.split_clip({ time: 4 });
@@ -337,6 +351,18 @@ test("a command whose first read is stale right after another command runs again
   );
 });
 
+test("markers read back right after they were added, while Premiere settles, are read again (seen live, 27.0)", async () => {
+  const { run, state } = await setup({ settling: true });
+  const before = state.transactions.length;
+  const many = await run.add_marker({ times: [1, 2, 3], name: "Beat", color: "yellow" });
+  assert.deepEqual(many, { added: 3, times: [1, 2, 3] });
+  assert.deepEqual(state.transactions.slice(before), ["MCP: add 3 markers", "MCP: marker colours"], "each once");
+  const one = await run.add_marker({ time: 5, name: "Hit", color: "red" });
+  assert.deepEqual([one.name, one.time, one.color], ["Hit", 5, "red"]);
+  const edited = await run.edit_marker({ marker: 3, name: "Drop" });
+  assert.equal(edited.name, "Drop");
+});
+
 test("add_marker times: many markers in one undo step, coloured in one more (dozens of single adds jammed Premiere 27)", async () => {
   const { run, state } = await setup();
   const before = state.transactions.length;
@@ -350,8 +376,118 @@ test("add_marker times: many markers in one undo step, coloured in one more (doz
   assert.equal(one.name, "Drop");
 });
 
+test("quick and patient modes: Premiere refusing for ~24 s fails fast normally; while Media Intelligence is on the plugin waits it out and says so", async () => {
+  const { run, a, state, plugin } = await setup();
+  await run.place_clip({ item_id: a, time: 0 });
+  const keys = { clip: "V1.1", effect: "Motion", param: "Scale", keyframes: [{ time: 0, value: 100 }, { time: 2, value: 110 }] };
+  // quick (the default): ~8 s of retries in Premiere (0.8 s here, waits scaled by 0.1), then the error
+  assert.equal(plugin.isPatient(), false);
+  let refusals = 10; // about 24 s of retries in Premiere, 2.4 s here
+  state.refuse = (what: string) => what === "createAddKeyframeAction" && refusals-- > 0;
+  const started = Date.now();
+  await rejects(run.set_param(keys), "PR_ERROR", /no longer valid/);
+  assert.ok(Date.now() - started < 1500, "gave up after the quick retries");
+  // patient: the server says Media Intelligence is on
+  const ws = { readyState: 1, send: () => {} };
+  plugin.onMessage(ws, JSON.stringify({ type: "mode", patient: true }));
+  assert.equal(plugin.isPatient(), true);
+  refusals = 10;
+  const r = await run.set_param(keys);
+  state.refuse = undefined;
+  assert.deepEqual(r.param.keyframes, [0, 2]);
+  assert.deepEqual(r.waited.on, ["add keyframes"]);
+  assert.ok(r.waited.s > 2);
+  const quick = await run.set_param({ clip: "V1.1", effect: "Motion", param: "Scale", value: 100 });
+  assert.equal(quick.waited, undefined, "no note on a quick call");
+  // refused for good: the error says how long Premiere refused, and where to look
+  state.refuse = (what: string) => what === "createAddKeyframeAction";
+  await rejects(run.set_param({ clip: "V1.1", effect: "Motion", param: "Scale", keyframes: [{ time: 0, value: 100 }] }), "PR_ERROR", /refused changes for .* s \(add keyframes\).*Media Intelligence.*retry in a minute/);
+  state.refuse = undefined;
+  plugin.onMessage(ws, JSON.stringify({ type: "mode", patient: false }));
+  assert.equal(plugin.isPatient(), false);
+});
+
+test("changes wait in the queue until Premiere accepts them (checked without changing anything), then run whole; reads never wait", async () => {
+  const { run, a, state, plugin } = await setup();
+  await run.place_clip({ item_id: a, time: 0 });
+  const replies: Array<{ id: number; type: string; error?: { code: string; message: string }; result?: any }> = [];
+  const ws = { readyState: 1, send: (t: string) => replies.push(JSON.parse(t)) };
+  const reply = async (id: number) => {
+    for (let i = 0; i < 1000 && !replies.some((r) => r.id === id); i++) await new Promise((r) => setTimeout(r, 10));
+    return replies.find((r) => r.id === id)!;
+  };
+  plugin.onMessage(ws, JSON.stringify({ type: "mode", patient: true }));
+  // Premiere refuses every action for 2.5 s (Media Intelligence analysing): the command waits, then all of it runs
+  const until = Date.now() + 2500;
+  state.refuse = () => Date.now() < until;
+  const before = state.transactions.length;
+  const kf = { clip: "V1.1", effect: "Motion", param: "Scale", keyframes: [{ time: 0, value: 100 }, { time: 2, value: 110 }] };
+  plugin.onMessage(ws, JSON.stringify({ type: "call", id: 1, cmd: "set_param", args: kf, changes: true }));
+  const r1 = await reply(1);
+  assert.equal(r1.type, "result", JSON.stringify(r1.error));
+  assert.deepEqual(state.transactions.slice(before), ["MCP: clear keyframes", "MCP: add keyframes", "MCP: keyframe interpolation"], "all three changes, after the wait");
+  assert.deepEqual(r1.result.waited.on, ["Premiere busy (before starting)"]);
+  // refused for good, quick mode: BUSY, and nothing was changed
+  plugin.onMessage(ws, JSON.stringify({ type: "mode", patient: false }));
+  state.refuse = () => true;
+  const before2 = state.transactions.length;
+  plugin.onMessage(ws, JSON.stringify({ type: "call", id: 2, cmd: "set_param", args: kf, changes: true }));
+  const r2 = await reply(2);
+  assert.equal(r2.error?.code, "BUSY");
+  assert.match(r2.error?.message ?? "", /nothing was changed/);
+  assert.equal(state.transactions.length, before2);
+  // a read runs at once, refusals or not
+  plugin.onMessage(ws, JSON.stringify({ type: "call", id: 3, cmd: "get_sequence", args: {} }));
+  assert.equal((await reply(3)).type, "result");
+  state.refuse = undefined;
+});
+
+test("a command the server cancelled while it runs stops at its next wait, freeing the queue (timeouts used to pile up)", async () => {
+  const { run, a, state, plugin } = await setup();
+  await run.place_clip({ item_id: a, time: 0 });
+  // Premiere refuses keyframes for good: set_param would retry for many seconds and hold every later call
+  state.refuse = (what: string) => what === "createAddKeyframeAction";
+  const replies: Array<{ id: number; type: string; error?: { code: string; message: string }; result?: unknown }> = [];
+  const ws = { readyState: 1, send: (t: string) => replies.push(JSON.parse(t)) };
+  const kf = { clip: "V1.1", effect: "Motion", param: "Scale", keyframes: [{ time: 0, value: 100 }, { time: 1, value: 110 }] };
+  const started = Date.now();
+  plugin.onMessage(ws, JSON.stringify({ type: "call", id: 1, cmd: "set_param", args: kf }));
+  plugin.onMessage(ws, JSON.stringify({ type: "call", id: 2, cmd: "get_sequence", args: {} }));
+  await new Promise((r) => setTimeout(r, 300));
+  plugin.onMessage(ws, JSON.stringify({ type: "cancel", id: 1 }));
+  while (replies.length < 2 && Date.now() - started < 10_000) await new Promise((r) => setTimeout(r, 20));
+  state.refuse = undefined;
+  assert.equal(replies[0]?.id, 1);
+  assert.equal(replies[0].error?.code, "TIMEOUT");
+  assert.match(replies[0].error?.message ?? "", /Stopped/);
+  assert.equal(replies[1]?.type, "result", "the next call runs");
+  assert.ok(Date.now() - started < 1500, `stopped in ${Date.now() - started} ms`);
+});
+
+test("place_clip with a range into an empty span leaves the item's in/out alone: placed after the end, trimmed, moved (in/out stalled Premiere 4-30 s)", async () => {
+  const { run, a, b, state } = await setup();
+  await run.place_clip({ item_id: b, time: 0 });
+  const before = state.transactions.length;
+  const r = await run.place_clip({ item_id: a, time: 10, in: 2.5, out: 4 });
+  assert.deepEqual(state.transactions.slice(before), ["MCP: place clip", "MCP: trim to range", "MCP: move into place"]);
+  assert.deepEqual(r.placed, ["V1.2", "A1.2"]);
+  assert.deepEqual(clipsOf(r, "V1").map((c: any) => [c.id, c.start, c.end, c.in, c.out]), [["V1.1", 0, 10, 0, 10], ["V1.2", 10, 11.5, 2.5, 4]]);
+  assert.deepEqual(clipsOf(r, "A1").map((c: any) => [c.start, c.end, c.in, c.out]), [[0, 10, 0, 10], [10, 11.5, 2.5, 4]]);
+  // pieces back to back, as remove_silence lays them
+  const r2 = await run.place_clip({ item_id: a, time: 11.5, in: 6, out: 7.2 });
+  assert.deepEqual(clipsOf(r2, "V1").map((c: any) => [c.start, c.end, c.in, c.out]).slice(1), [[10, 11.5, 2.5, 4], [11.5, 12.7, 6, 7.2]]);
+  // the item's own marks never changed
+  assert.ok(!state.transactions.some((t) => /source in\/out/.test(t)));
+  // a span with a clip in it still overwrites, through the item's in/out
+  const r3 = await run.place_clip({ item_id: a, time: 5, in: 0, out: 1 });
+  assert.equal(state.transactions.at(-3), "MCP: source in/out");
+  assert.deepEqual(clipsOf(r3, "V1").find((c: any) => c.start === 5)?.end, 6);
+});
+
 test("place_clip says when it could not put the item's source in/out back, and how to (seen live, 27.0)", async () => {
-  const { run, a, state } = await setup();
+  const { run, a, b, state } = await setup();
+  // over a clip already there: the item's in/out path (an empty span takes the trim path, which leaves them alone)
+  await run.place_clip({ item_id: b, time: 0 });
   let sets = 0;
   // the range is set and the clip placed; putting the marks back is refused for good
   state.refuse = (what: string) => what === "createSetInOutPointsAction" && ++sets > 1;

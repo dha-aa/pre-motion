@@ -63,7 +63,7 @@ export const TOOL_MAP: [area: string, rows: [tool: string, use: string][]][] = [
     ["set_clip", "move, trim (end; source in / out), rename, enable / disable clips"],
     ["duplicate_clip", "copy a clip with its effects to another time or track"],
     ["delete_clips", "remove clips; ripple closes the gaps"],
-    ["split_clip", "razor at a time (Premiere's API has none: it says so; build cuts with place_clip in / out instead)"],
+    ["split_clip", "razor at a time, on all tracks or some; each part keeps its effects and keyframes"],
     ["remove_silence", "cut pauses and um / uh out of a spoken take by its transcript, close the gap; punch_in hides the jump cuts"],
     ["cut_to_beat", "lay shots back to back with every cut on a beat (Beat markers or given times)"],
     ["detect_scenes", "Premiere's Scene Edit Detection: cut, mark or subclip at shot changes"],

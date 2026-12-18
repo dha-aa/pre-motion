@@ -31,7 +31,8 @@
     "start": "node dist/index.js",
     "test": "npm run build && node --test test/*.test.ts",
     "test:live": "npm run build && node test/live/run.ts --yes",
-    "package": "node scripts/package-plugin.ts"
+    "package": "node scripts/package-plugin.ts",
+    "media-intelligence": "node scripts/media-intelligence.ts"
   },
   "engines": {
     "node": ">=22.18"

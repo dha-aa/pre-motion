@@ -4,7 +4,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import type * as z from "zod/v4";
 import type { Bridge } from "../bridge.ts";
-import { CHARACTER_LIMIT } from "../config.ts";
+import { CHARACTER_LIMIT, WAIT_READY } from "../config.ts";
 import { ToolError, toErrorBody } from "../errors.ts";
 import { Usage } from "../usage.ts";
 
@@ -77,6 +77,8 @@ export class ToolRegistry {
   readonly schemas = new Map<string, z.ZodObject>();
   /** Every tool's handler, by name, taking parsed arguments (batch runs its steps through these). */
   readonly runs = new Map<string, (args: unknown, signal?: AbortSignal) => Promise<unknown>>();
+  /** Tools registered read-only: their plugin commands never wait for Premiere to accept changes. */
+  readonly readOnly = new Set<string>();
   private readonly server: McpServer;
   private readonly bridge: Bridge;
   /** The token meter (src/usage.ts): every result is counted; the panel shows the totals. */
@@ -92,6 +94,7 @@ export class ToolRegistry {
   tool<S extends z.ZodObject>(name: string, meta: ToolMeta, schema: S, run: (args: z.infer<S>, signal: AbortSignal) => Promise<unknown>): void {
     this.names.push(name);
     this.schemas.set(name, schema);
+    if (meta.readOnly) this.readOnly.add(name);
     this.runs.set(name, (args, signal) => run(args as z.infer<S>, signal ?? new AbortController().signal));
     const readOnly = meta.readOnly === true;
     this.server.registerTool(
@@ -137,11 +140,13 @@ export class ToolRegistry {
     prepare: (args: z.infer<S>) => unknown | Promise<unknown> = (a) => a,
     finish: (result: unknown) => unknown = (x) => x,
   ): void {
-    const send = async (args: z.infer<S>, signal?: AbortSignal) => finish(await this.bridge.call(name, await prepare(args), { signal, timeoutMs: meta.timeoutMs }));
+    const send = async (args: z.infer<S>, signal?: AbortSignal) => finish(await this.bridge.call(name, await prepare(args), { signal, timeoutMs: meta.timeoutMs, changes: WAIT_READY && !meta.readOnly }));
     this.tool(name, meta, schema, send);
   }
 
+  /** A plugin command from a server-side tool (craft steps): it waits for Premiere to accept changes when the command
+   * is not one registered read-only. */
   call(cmd: string, args: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<unknown> {
-    return this.bridge.call(cmd, args, { signal, timeoutMs });
+    return this.bridge.call(cmd, args, { signal, timeoutMs, changes: WAIT_READY && !this.readOnly.has(cmd) });
   }
 }
