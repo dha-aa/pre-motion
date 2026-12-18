@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2026-12-18)
+
+Patient where stopping halfway costs more: the live suite passes 27 of 27 (21-23 before, same Premiere session).
 
 - Long retries where stopping halfway costs more: once a command has made a change, its later changes are retried
   for ~30 s even with Media Intelligence off, and a server-side craft's steps (remove_silence, cut_to_beat, titles...)
